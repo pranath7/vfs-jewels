@@ -13,7 +13,10 @@ const PRODUCTS = [];
 window.VFS_CLOUD_ACTIVE = false;
 window.VFS_CONFIG = {
   firebase: null,
-  cloudinary: null
+  cloudinary: null,
+  storeStatus: {
+    paymentsPaused: true
+  }
 };
 window.VFS_PRODUCTS_CACHE = [];
 
@@ -21,7 +24,7 @@ window.isPaymentsPaused = function() {
   if (window.VFS_CONFIG && window.VFS_CONFIG.storeStatus && typeof window.VFS_CONFIG.storeStatus.paymentsPaused === 'boolean') {
     return window.VFS_CONFIG.storeStatus.paymentsPaused;
   }
-  return false;
+  return true;
 };
 
 window.getPaymentPauseNotice = function() {
@@ -54,7 +57,11 @@ window.updateStorePauseUI = function() {
   }
 };
 
-// Initialize Cloud configuration from public vfs-config.json
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', window.updateStorePauseUI);
+} else {
+  window.updateStorePauseUI();
+}
 async function initCloudConfig() {
   try {
     const res = await fetch('vfs-config.json');
