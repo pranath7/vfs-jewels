@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://res.cloudinary.com; script-src 'self' 'unsafe-inline'; base-uri 'self'; object-src 'none';">
   <meta name="referrer" content="strict-origin-when-cross-origin">
+  <script src="/vfs-monitor.js?v=20261228_v1"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
   <title>Frequently Asked Questions (FAQ) | VFS Jewels Sowcarpet</title>
   <meta name="description" content="Find instant answers to questions about anti-tarnish jewelry, kada & ring sizing, shipping timelines, wholesale MOQ (₹1,000), and payment options at VFS Jewels.">
@@ -779,13 +780,16 @@
 
       groups.forEach(group => {
         let groupHasMatch = false;
+        const groupTitle = (group.querySelector('h2, h3, .faq-group-title')?.textContent || '').toLowerCase();
+        const groupTopic = (group.dataset.topic || '').toLowerCase();
+        const groupMatchesQuery = groupTitle.includes(query) || groupTopic.includes(query);
         const groupItems = group.querySelectorAll('.faq-item');
         
         groupItems.forEach(item => {
           const qText = item.querySelector('.faq-question span').textContent.toLowerCase();
           const aText = item.querySelector('.faq-answer').textContent.toLowerCase();
           
-          if (qText.includes(query) || aText.includes(query)) {
+          if (groupMatchesQuery || qText.includes(query) || aText.includes(query)) {
             item.style.display = 'block';
             item.classList.add('open'); // Auto open matching FAQ
             groupHasMatch = true;

@@ -891,7 +891,7 @@ function formatCategoryLabel(cat) {
     'chains': 'Chains Collection',
     'bracelets': 'Bracelets Collection',
     'earrings': 'Earrings Collection',
-    'earings': 'Earrings Collection',
+    'earrings': 'Earrings Collection',
     'necklaces': 'Necklaces Collection',
     'offer_stock': 'Offer Stock (Special)',
     'bestsellers': 'Bestsellers'
@@ -959,8 +959,8 @@ const CATEGORY_BANNERS = {
     img: "assets/cat_preview_chains.png" 
   },
   earrings: { 
-    title: "Earings Collection", 
-    desc: "Dazzling handcrafted earings for every occasion.", 
+    title: "Earrings Collection", 
+    desc: "Dazzling handcrafted earrings for every occasion.", 
     img: "assets/cat_preview_earrings.png?v=20260807_v1" 
   },
   rings: {
@@ -2020,8 +2020,16 @@ function showCategoryPage(cat) {
 
   const allGrid = $('#catAllProductsGrid');
   if (allGrid) {
-    allGrid.innerHTML = categoryProducts.map(p => getProductCardHtml(p)).join('');
-    attachProductListeners(allGrid);
+    if (categoryProducts.length === 0) {
+      allGrid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:48px 20px;background:rgba(212,175,55,0.06);border:1px dashed rgba(212,175,55,0.4);border-radius:12px;">
+        <p style="font-size:1.6rem;font-weight:700;margin:0 0 8px;">No products currently available in this collection</p>
+        <p style="font-size:1.25rem;color:#777;margin:0 0 18px;">Check back soon for new drops or explore all our designs.</p>
+        <button onclick="showHomePage()" style="background:#121212;color:#D4AF37;border:1px solid #D4AF37;padding:10px 22px;border-radius:6px;font-weight:700;cursor:pointer;">Browse All Collections</button>
+      </div>`;
+    } else {
+      allGrid.innerHTML = categoryProducts.map(p => getProductCardHtml(p)).join('');
+      attachProductListeners(allGrid);
+    }
   }
 
   const elsToHide = [
@@ -2451,6 +2459,7 @@ function renderWishlist() {
   body.innerHTML = wishlist.map(id => {
     const p = fullCatalog.find(x => x.id === id);
     if (!p) return '';
+    const isOos = (typeof getProductStock === 'function' ? getProductStock(p.id) : Number(p.stock || 0)) <= 0;
     return `
       <div class="dw-item" data-id="${p.id}">
         <img class="dw-item-img dw-pdp-link" src="${clOpt(p.img, 150)}" alt="${p.name}" style="cursor:pointer">
@@ -2458,7 +2467,9 @@ function renderWishlist() {
           <div class="dw-item-meta">${p.meta}</div>
           <div class="dw-item-name dw-pdp-link" style="cursor:pointer">${p.name}</div>
           <div class="dw-item-price">${fmt(p.price)} <span class="price-was" style="font-weight:400">${fmt(p.mrp)}</span></div>
-          <button style="margin-top:6px;padding:6px 16px;background:#121212;color:#D4AF37;border-radius:4px;font-size:1.1rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em" data-wl-add="${p.id}">Add to Cart</button>
+          ${isOos
+            ? `<button disabled style="margin-top:6px;padding:6px 16px;background:#6b7280;color:#fff;border-radius:4px;font-size:1.1rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;opacity:0.75;cursor:not-allowed;">Out of Stock</button>`
+            : `<button style="margin-top:6px;padding:6px 16px;background:#121212;color:#D4AF37;border-radius:4px;font-size:1.1rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em" data-wl-add="${p.id}">Add to Cart</button>`}
         </div>
         <button class="dw-rm" data-wl-rm="${p.id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>`;
@@ -2631,7 +2642,7 @@ function renderProfileHub() {
           <span style="font-size:1.4rem;">❤️</span>
           <span>My Saved Wishlist</span>
         </div>
-        <span style="background:#D4AF37 !important; color:#121212 !important; padding:4px 14px !important; border-radius:20px !important; font-weight:900 !important; font-size:0.95rem !important;">${wlCount} items</span>
+        <span style="background:#D4AF37 !important; color:#121212 !important; padding:4px 14px !important; border-radius:20px !important; font-weight:900 !important; font-size:0.95rem !important;">${wlCount} ${wlCount === 1 ? 'item' : 'items'}</span>
       </div>
 
       <div class="profile-menu-item" id="pHubTracking" style="cursor:pointer;">

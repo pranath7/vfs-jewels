@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script src="/vfs-monitor.js?v=20261228_v1"></script>
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -86,6 +87,9 @@
         </button>
         <button id="btnSyncCourier" class="btn-secondary-dark" style="background:#25D366 !important; border-color:#25D366 !important; color:#fff !important; font-weight:700;">
           🚚 Sync Deliveries
+        </button>
+        <button id="btnSystemHealth" class="btn-secondary-dark" style="background:#1e293b !important; border-color:#38bdf8 !important; color:#38bdf8 !important; font-weight:700;" onclick="openSystemHealthModal()">
+          🩺 System Health
         </button>
         <button id="btnResetDatabase" class="btn-secondary-dark" style="background:#e74c3c !important; border-color:#e74c3c !important; color:#fff !important;" onclick="triggerResetDatabase()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="stroke: #fff;"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
@@ -860,6 +864,23 @@
 
   </div> <!-- end of adminLayout -->
 
+  <!-- SYSTEM HEALTH & 24/7 ERROR LOGS MODAL -->
+  <div id="systemHealthModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.75); align-items:center; justify-content:center; padding:16px;">
+    <div style="background:#111827; border:1px solid #374151; border-radius:12px; width:100%; max-width:760px; max-height:88vh; overflow:auto; padding:24px; color:#f3f4f6;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+        <h2 style="margin:0; font-size:1.3rem; color:#D4AF37;">🩺 24/7 System Health &amp; Error Monitor</h2>
+        <button onclick="document.getElementById('systemHealthModal').style.display='none'" style="background:#374151; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer;">Close ✕</button>
+      </div>
+      <div style="display:flex; gap:10px; margin-bottom:16px; flex-wrap:wrap;">
+        <button onclick="refreshSystemHealth()" style="background:#D4AF37; color:#111; border:none; border-radius:6px; padding:8px 14px; font-weight:700; cursor:pointer;">🔄 Refresh Status</button>
+        <button onclick="sendTestMonitorAlert()" style="background:#2563eb; color:#fff; border:none; border-radius:6px; padding:8px 14px; font-weight:700; cursor:pointer;">📨 Send Test Telegram Alert</button>
+      </div>
+      <div id="healthStatusGrid" style="margin-bottom:18px; font-size:0.95rem;">Loading live backend diagnostics...</div>
+      <h3 style="margin:12px 0 8px; font-size:1rem; color:#f87171;">Recent Captured Errors</h3>
+      <div id="healthErrorLogs" style="font-size:0.85rem; color:#d1d5db;">Loading error logs...</div>
+    </div>
+  </div>
+
   <!-- TOAST NOTIFICATION CONTAINER -->
   <div class="toast-box" id="adminToastBox"></div>
 
@@ -868,11 +889,11 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
   <script src="https://unpkg.com/@zxing/library@0.19.1/umd/index.min.js" defer></script>
-  <script src="admin.js?v=20261228_sec_v1" defer></script>
+  <script src="admin.js?v=20261228_monitor_v1" defer></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/admin/sw.js?v=20260909_v10').then(reg => {
+        navigator.serviceWorker.register('/admin/sw.js?v=20261228_v11').then(reg => {
           reg.update();
         }).catch(() => {});
       });

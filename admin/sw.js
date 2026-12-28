@@ -1,4 +1,4 @@
-const CACHE = 'vfs-admin-v10';
+const CACHE = 'vfs-admin-v11';
 const ASSETS = [
   '/admin/admin.html',
   '/admin/admin.css',

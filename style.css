@@ -2007,6 +2007,17 @@ button { font-family: var(--font-body); cursor: pointer; border: none; backgroun
 }
 .toast.show { transform: translateX(0); }
 .toast svg { width: 18px; height: 18px; color: var(--color-secondary); flex-shrink: 0; }
+[data-theme="dark"] .toast {
+  background: #1c1c1e;
+  color: #f5f5f5;
+  border: 1px solid #3a3a3c;
+  border-left: 4px solid var(--color-secondary);
+}
+@media (max-width: 768px) {
+  .toast-box { bottom: 76px; right: 12px; left: 12px; }
+  .scroll-to-top { bottom: 78px !important; left: 14px !important; }
+  .floating-guide-btn { bottom: 78px !important; right: 14px !important; }
+}
 
 /* =========================================================
    RESPONSIVE

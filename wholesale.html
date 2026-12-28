@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://*.gstatic.com https://*.firebaseio.com https://*.googleapis.com https://api.cloudinary.com https://*.firebaseapp.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://res.cloudinary.com https://api.cloudinary.com https://*.razorpay.com https://cdn.razorpay.com; media-src 'self' blob: https://res.cloudinary.com; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://cdnjs.cloudflare.com https://unpkg.com https://apis.google.com https://*.razorpay.com; connect-src 'self' https://*.gstatic.com https://*.firebaseio.com https://*.googleapis.com https://api.cloudinary.com https://*.firebaseapp.com https://cdnjs.cloudflare.com https://unpkg.com https://*.razorpay.com https://*.google.com; frame-src 'self' https://*.instagram.com https://www.instagram.com https://*.firebaseapp.com https://*.razorpay.com https://*.google.com; base-uri 'self'; object-src 'none';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+  <script src="/vfs-monitor.js?v=20261228_v1"></script>
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate, max-age=0">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -110,7 +111,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;700&family=Figtree:ital,wght@0,400;0,700;1,400;1,700&family=Lato:wght@300;400;700;900&family=Outfit:wght@300;400;500;700;900&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;700&family=Figtree:ital,wght@0,400;0,700;1,400;1,700&family=Lato:wght@300;400;700;900&family=Outfit:wght@300;400;500;700;900"></noscript>
 
-  <link rel="stylesheet" href="style.css?v=20260908_wa_free_invoice">
+  <link rel="stylesheet" href="style.css?v=20261228_qa_v1">
   <link rel="stylesheet" href="assets/gesture-navigation.css?v=20260827_v21_historysync">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" href="assets/icon-192.png">
@@ -277,7 +278,7 @@
       <div class="cat-item" data-cat="necklaces"><div class="cat-circle"><img src="assets/cat_preview_necklaces.png" alt="Necklaces"></div><span class="cat-label">Necklaces</span></div>
       <div class="cat-item" data-cat="kadas"><div class="cat-circle"><img src="assets/cat_preview_kadas.png" alt="Kadas"></div><span class="cat-label">Kadas</span></div>
       <div class="cat-item" data-cat="chains"><div class="cat-circle"><img src="assets/cat_preview_chains.png" alt="Chains"></div><span class="cat-label">Chains</span></div>
-      <div class="cat-item" data-cat="earrings"><div class="cat-circle"><img src="assets/cat_preview_earrings.png?v=20260807_v1" alt="Earings"></div><span class="cat-label">Earings</span></div>
+      <div class="cat-item" data-cat="earrings"><div class="cat-circle"><img src="assets/cat_preview_earrings.png?v=20260807_v1" alt="Earrings"></div><span class="cat-label">Earrings</span></div>
       <div class="cat-item" data-cat="all"><div class="cat-circle"><img src="assets/cat_preview_all.png" alt="View All"></div><span class="cat-label">View All</span></div>
     </div>
   </section>
@@ -721,6 +722,46 @@
           <button class="btn-primary" id="royalBtnAcceptTerms" style="flex:2;opacity:0.6;cursor:not-allowed;" disabled>Accept &amp; Proceed</button>
         </div>
       </div>
+
+      <!-- STEP 2: AUTH SCREEN (Restored — fixes blank white overlay bug) -->
+      <div id="royalScreenAuth" style="display: none;">
+        <h3>Reseller Login 🔐</h3>
+        <p>Sign in with Google or register your shop details to access wholesale prices.</p>
+        <button class="btn-primary" id="royalBtnGoogleSignIn" type="button" style="width:100%;margin:16px 0 10px;background:#ffffff !important;color:#121212 !important;border:1.5px solid #D4AF37 !important;justify-content:center;gap:10px;">
+          <span>Continue with Google</span>
+        </button>
+        <button class="btn-primary" type="button" onclick="document.getElementById('royalScreenAuth').style.display='none';document.getElementById('royalScreenRegister').style.display='block';" style="width:100%;margin-bottom:12px;background:#121212 !important;color:#D4AF37 !important;border:1px solid #D4AF37 !important;justify-content:center;">
+          Register with Mobile Number
+        </button>
+        <button class="btn-primary" id="royalBtnCancelAuth" type="button" style="width:100%;background:#666 !important;color:#fff !important;justify-content:center;">← Back to Terms</button>
+      </div>
+
+      <!-- STEP 3: BUSINESS REGISTRATION SCREEN -->
+      <div id="royalScreenRegister" style="display: none;">
+        <h3>Business Registration 🏬</h3>
+        <p>Enter your reseller details to activate your Business Club account.</p>
+        <div style="display:flex;flex-direction:column;gap:10px;text-align:left;margin:14px 0;">
+          <input type="text" id="royalRegName" placeholder="Full Name" style="width:100%;padding:10px 12px;border:1px solid #ccc;border-radius:6px;">
+          <input type="text" id="royalRegShop" placeholder="Shop / Boutique Name" style="width:100%;padding:10px 12px;border:1px solid #ccc;border-radius:6px;">
+          <input type="tel" id="royalRegPhone" placeholder="10-Digit WhatsApp Number" maxlength="10" style="width:100%;padding:10px 12px;border:1px solid #ccc;border-radius:6px;">
+          <input type="text" id="royalRegAddress" placeholder="City / Full Delivery Address" style="width:100%;padding:10px 12px;border:1px solid #ccc;border-radius:6px;">
+        </div>
+        <div style="display:flex;gap:10px;">
+          <button class="btn-primary" id="royalBtnCancelRegister" type="button" style="flex:1;background:#666 !important;color:#fff !important;justify-content:center;">← Back</button>
+          <button class="btn-primary" id="royalBtnRegister" type="button" style="flex:2;background:#121212 !important;color:#D4AF37 !important;border:1px solid #D4AF37 !important;justify-content:center;">Continue →</button>
+        </div>
+      </div>
+
+      <!-- STEP 4: UNLOCK ADVANCE PAYMENT SCREEN -->
+      <div id="royalScreenUnlock" style="display: none;">
+        <h3>Unlock Wholesale Prices 👑</h3>
+        <div id="royalPayAmountLabel" style="font-size:2.6rem;font-weight:900;color:#D4AF37;margin:10px 0;">₹1,000</div>
+        <p id="royalUnlockSubtext" style="margin-bottom:16px;">100% credited to your VFS Wallet and adjusted on your order.</p>
+        <button class="btn-primary" id="royalBtnRazorpayPay" type="button" style="width:100%;margin-bottom:10px;background:#121212 !important;color:#D4AF37 !important;border:1.5px solid #D4AF37 !important;justify-content:center;">
+          <span id="royalBtnPayLabel">💳 Pay ₹1,000 Securely via Razorpay</span>
+        </button>
+        <button class="btn-primary" id="royalBtnCancelUnlock" type="button" style="width:100%;background:#666 !important;color:#fff !important;justify-content:center;">Exit to Retail Store</button>
+      </div>
     </div>
   </div>
 
@@ -743,7 +784,7 @@
 
   <!-- CDN libraries & scripts -->
   <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-  <script src="wholesale.js?v=20261228_sec_v1" defer></script>
+  <script src="wholesale.js?v=20261228_qa_v1" defer></script>
   <script src="scripts/gesture-navigation.js?v=20260827_v21_historysync" defer></script>
 
   <!-- DYNAMIC ORDER TRACKING OVERLAY -->

@@ -5351,3 +5351,89 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 });
+
+
+// ── 24/7 System Health & Error Monitor Panel ──
+window.openSystemHealthModal = function() {
+  const modal = $('#systemHealthModal');
+  if (!modal) return;
+  modal.style.display = 'flex';
+  window.refreshSystemHealth();
+};
+
+window.refreshSystemHealth = async function() {
+  const grid = $('#healthStatusGrid');
+  const logsEl = $('#healthErrorLogs');
+  if (!grid || !logsEl) return;
+
+  grid.innerHTML = '<p style="color:#9ca3af;">Checking Firestore, Cloudinary, and environment config...</p>';
+  logsEl.innerHTML = '<p style="color:#9ca3af;">Fetching recent error logs...</p>';
+
+  try {
+    const res = await fetch('/api/monitor');
+    const data = await res.json();
+    const badge = (ok, label) =>
+      `<span style="display:inline-block;padding:3px 9px;border-radius:999px;font-weight:700;font-size:0.78rem;background:${ok ? '#064e3b' : '#7f1d1d'};color:${ok ? '#6ee7b7' : '#fca5a5'};">${ok ? '● OK' : '● MISSING/DOWN'} ${escapeHtml(label)}</span>`;
+
+    const envItems = Object.entries(data.env || {}).map(([k, v]) => badge(v, k)).join(' ');
+    grid.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px;">
+        <div style="background:#1f2937;padding:12px;border-radius:8px;border:1px solid ${data.checks?.firestore?.ok ? '#10b981' : '#ef4444'};">
+          <div style="color:#9ca3af;font-size:0.78rem;">Firestore</div>
+          <div style="font-weight:800;font-size:1.05rem;">${data.checks?.firestore?.ok ? 'Online' : 'Degraded'} (${escapeHtml(data.checks?.firestore?.latencyMs || 0)}ms)</div>
+        </div>
+        <div style="background:#1f2937;padding:12px;border-radius:8px;border:1px solid ${data.checks?.cloudinary?.ok ? '#10b981' : '#ef4444'};">
+          <div style="color:#9ca3af;font-size:0.78rem;">Cloudinary CDN</div>
+          <div style="font-weight:800;font-size:1.05rem;">${data.checks?.cloudinary?.ok ? 'Online' : 'Degraded'} (${escapeHtml(data.checks?.cloudinary?.latencyMs || 0)}ms)</div>
+        </div>
+        <div style="background:#1f2937;padding:12px;border-radius:8px;border:1px solid #374151;">
+          <div style="color:#9ca3af;font-size:0.78rem;">Checkout Mode</div>
+          <div style="font-weight:800;font-size:1.05rem;">${data.paymentsPaused ? 'Paused (Maintenance)' : 'Live Accepting Orders'}</div>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">${envItems}</div>
+      <div style="color:#6b7280;font-size:0.75rem;margin-top:8px;">Last checked: ${escapeHtml(data.istTime || '')}</div>
+    `;
+  } catch (err) {
+    grid.innerHTML = `<p style="color:#f87171;">Failed to fetch health check: ${escapeHtml(err.message)}</p>`;
+  }
+
+  try {
+    const headers = await getAdminAuthHeaders();
+    const res = await fetch('/api/monitor?action=errors', { headers });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Unable to load logs');
+    if (!data.errors || data.errors.length === 0) {
+      logsEl.innerHTML = '<div style="padding:14px;background:#064e3b;color:#6ee7b7;border-radius:8px;">✅ Zero errors captured in Firestore error_logs.</div>';
+      return;
+    }
+    logsEl.innerHTML = data.errors.map(e => `
+      <div style="background:#1f2937;border:1px solid #374151;border-left:3px solid #ef4444;border-radius:6px;padding:10px;margin-bottom:8px;">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong style="color:#fca5a5;">${escapeHtml(e.type || 'error')}: ${escapeHtml(e.message || '')}</strong>
+          <span style="color:#9ca3af;font-size:0.75rem;">${escapeHtml(e.istTime || '')}</span>
+        </div>
+        <div style="color:#9ca3af;font-size:0.78rem;margin-top:4px;">Page: ${escapeHtml(e.page || '')} | Where: ${escapeHtml(e.source || '')}${e.lineno ? ':' + escapeHtml(e.lineno) : ''}</div>
+        ${e.stack ? `<pre style="background:#0f172a;color:#cbd5e1;padding:6px;border-radius:4px;overflow:auto;font-size:0.72rem;margin:6px 0 0;">${escapeHtml(String(e.stack).slice(0, 400))}</pre>` : ''}
+      </div>
+    `).join('');
+  } catch (err) {
+    logsEl.innerHTML = `<p style="color:#f87171;">Error logs unavailable: ${escapeHtml(err.message)}</p>`;
+  }
+};
+
+window.sendTestMonitorAlert = async function() {
+  try {
+    const headers = await getAdminAuthHeaders();
+    const res = await fetch('/api/monitor?action=test', { method: 'POST', headers });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Request failed');
+    if (data.telegramConfigured) {
+      adminToast('Test alert sent to Telegram! 📨');
+    } else {
+      adminToast('Set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID in Vercel to enable Telegram alerts.', 'error');
+    }
+  } catch (err) {
+    adminToast('Test alert error: ' + err.message, 'error');
+  }
+};
