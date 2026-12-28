@@ -15,7 +15,7 @@ const {
   sendWhatsAppMessage,
   logWhatsAppEvent
 } = require('../lib/vfs-server');
-const { sendTelegramMessage, sendTelegramDocumentUrl } = require('./lib/telegram');
+const { sendTelegramMessage, sendTelegramDocumentUrl } = require('../lib/telegram');
 
 module.exports = async (req, res) => {
   setCors(req, res, 'POST,OPTIONS');

@@ -16,7 +16,7 @@ const {
   addFirestoreDoc,
   sendWhatsAppMessage
 } = require('../lib/vfs-server');
-const { sendTelegramMessage } = require('./lib/telegram');
+const { sendTelegramMessage } = require('../lib/telegram');
 
 const ADMIN_PHONE = process.env.ADMIN_WHATSAPP_PHONE || '919025327860';
 const DEFAULT_PORTAL_FEE_INR = 1000;

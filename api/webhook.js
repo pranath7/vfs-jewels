@@ -13,7 +13,7 @@ const {
   getFirestoreDoc,
   sendWhatsAppMessage
 } = require('../lib/vfs-server');
-const { sendTelegramMessage } = require('./lib/telegram');
+const { sendTelegramMessage } = require('../lib/telegram');
 
 function extractOrderId(text) {
   if (!text) return null;

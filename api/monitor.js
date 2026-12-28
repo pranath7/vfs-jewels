@@ -19,7 +19,7 @@ const {
   addFirestoreDoc,
   listFirestoreCollection
 } = require('../lib/vfs-server');
-const { sendTelegramMessage } = require('./lib/telegram');
+const { sendTelegramMessage } = require('../lib/telegram');
 
 const CLOUDINARY_PROBE_URL =
   'https://res.cloudinary.com/cwx4zame/image/upload/f_auto,q_auto,w_50/v1783183758/pz9zdgce4wgovh7czmzb.webp';

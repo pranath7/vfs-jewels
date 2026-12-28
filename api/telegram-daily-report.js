@@ -10,7 +10,7 @@ const {
   verifyCronOrAdminAuth,
   listFirestoreCollection
 } = require('../lib/vfs-server');
-const { sendTelegramMessage } = require('./lib/telegram');
+const { sendTelegramMessage } = require('../lib/telegram');
 
 function toIstDateStr(input) {
   const d = input ? new Date(input) : new Date();
