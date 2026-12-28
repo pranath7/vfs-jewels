@@ -1,2 +1,11 @@
 server.js
 *.log
+*.md
+*.pdf
+firestore.rules
+firebase.json
+temp_extracted
+scripts/*.py
+scripts/audit_codebase.js
+scripts/import-vfskada04.js
+scripts/test_upload.js

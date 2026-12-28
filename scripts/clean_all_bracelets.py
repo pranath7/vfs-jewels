@@ -4,7 +4,7 @@ import requests
 from PIL import Image as PILImage
 import io
 
-API_KEY = "f1b1sd5rBBEz2xyJ9ubJBwB5"
+API_KEY = os.environ.get("REMOVE_BG_API_KEY", "")
 PRODUCTS_FILE = "vfs-products.json"
 OUTPUT_DIR = os.path.join("assets", "cleaned_bracelets")
 os.makedirs(OUTPUT_DIR, exist_ok=True)

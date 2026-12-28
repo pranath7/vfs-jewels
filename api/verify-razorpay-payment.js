@@ -1,105 +1,107 @@
 // ============================================================
 //  VFS Jewels — Verify Razorpay Signature Serverless Function
-//  Exposed at https://vfsjewels.store/api/verify-razorpay-payment
-//  Validates Razorpay signatures securely on the server side
+//  Exposed at https://www.vfsjewels.store/api/verify-razorpay-payment
 // ============================================================
 
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const {
+  setCors,
+  normalizePhone10,
+  verifyRazorpaySignature,
+  fetchRazorpayPayment,
+  getFirestoreDoc,
+  patchFirestoreDoc
+} = require('../lib/vfs-server');
 
 module.exports = async (req, res) => {
-  // Set CORS headers
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  setCors(req, res, 'POST,OPTIONS');
 
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
-
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method Not Allowed' });
-  }
+  if (req.method === 'OPTIONS') return res.status(200).end();
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
 
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-    
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      return res.status(400).json({ error: 'Missing required signature parameters' });
+    const {
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+      purpose,
+      phone
+    } = req.body || {};
+
+    const sigCheck = await verifyRazorpaySignature(razorpay_order_id, razorpay_payment_id, razorpay_signature);
+    if (!sigCheck.ok) {
+      const status = sigCheck.error === 'Razorpay Key Secret is not configured' ? 500 : 400;
+      return res.status(status).json({ status: 'failed', verified: false, error: sigCheck.error });
     }
 
-    // Load credentials from local config file
-    const configPath = path.join(process.cwd(), 'vfs-config.json');
-    let config = {};
-    if (fs.existsSync(configPath)) {
-      config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    // Fetch authoritative payment amount/status directly from Razorpay API
+    const payment = await fetchRazorpayPayment(razorpay_payment_id);
+    if (payment && payment.order_id && payment.order_id !== razorpay_order_id) {
+      return res.status(400).json({ status: 'failed', verified: false, error: 'Payment does not match order' });
+    }
+    if (payment && !['captured', 'authorized'].includes(payment.status)) {
+      return res.status(400).json({ status: 'failed', verified: false, error: `Payment not completed (${payment.status})` });
     }
 
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || config.razorpay?.keySecret;
+    const verifiedAmountInr = payment ? Math.round(Number(payment.amount || 0) / 100) : null;
+    const cleanPhone = normalizePhone10(phone || payment?.contact || '');
 
-    if (!keySecret) {
-      return res.status(500).json({ error: 'Razorpay Key Secret is not configured' });
-    }
-
-    // Construct the payload to verify
-    const body = razorpay_order_id + "|" + razorpay_payment_id;
-    
-    // Generate HMAC-SHA256 signature
-    const expectedSignature = crypto
-      .createHmac('sha256', keySecret)
-      .update(body)
-      .digest('hex');
-
-    if (expectedSignature === razorpay_signature) {
-      // ── AUTOMATED WHOLESALE UNLOCK IN FIRESTORE UPON PAYMENT ──
-      const rawPhone = req.body.phone || '';
-      const cleanPhone = String(rawPhone).replace(/\D/g, '').slice(-10);
-      if (cleanPhone && cleanPhone.length === 10) {
-        try {
-          const https = require('https');
-          const paidAmount = Number(req.body.amount) || 1000;
-          const patchPayload = JSON.stringify({
-            fields: {
-              unlocked: { booleanValue: true },
-              paymentStatus: { stringValue: 'paid' },
-              advancePaid: { integerValue: String(Math.round(paidAmount)) },
-              razorpayPaymentId: { stringValue: razorpay_payment_id },
-              razorpayOrderId: { stringValue: razorpay_order_id },
-              phone: { stringValue: cleanPhone },
-              paidAt: { integerValue: String(Date.now()) },
-              unlockedAt: { integerValue: String(Date.now()) },
-              updatedAt: { integerValue: String(Date.now()) }
-            }
-          });
-
-          const docKeys = [cleanPhone, 'phone_' + cleanPhone, '91' + cleanPhone];
-          await Promise.all(docKeys.map(k => new Promise(resolve => {
-            const patchReq = https.request({
-              hostname: 'firestore.googleapis.com',
-              path: `/v1/projects/vfs-jewellery/databases/(default)/documents/wholesale_users/${k}`,
-              method: 'PATCH',
-              headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(patchPayload)
-              }
-            }, () => resolve());
-            patchReq.on('error', () => resolve());
-            patchReq.write(patchPayload);
-            patchReq.end();
-          })));
-          console.log(`⚡ Automatically unlocked wholesale customer in Firestore for phone ${cleanPhone}`);
-        } catch(patchErr) {
-          console.warn('Auto-unlock Firestore patch warning:', patchErr);
-        }
+    // ── Automated Wholesale Unlock (ONLY when explicitly wholesale & amount verified) ──
+    let wholesaleUnlocked = false;
+    let newWalletBalance = null;
+    if (purpose === 'wholesale_unlock' && cleanPhone.length === 10) {
+      if (verifiedAmountInr === null || verifiedAmountInr < 500) {
+        return res.status(400).json({
+          status: 'failed',
+          verified: false,
+          error: 'Insufficient verified payment amount for wholesale unlock.'
+        });
       }
 
-      return res.status(200).json({ status: 'success', verified: true });
-    } else {
-      return res.status(400).json({ status: 'failed', verified: false, error: 'Signature verification failed' });
+      const now = Date.now();
+      const existingWallet = await getFirestoreDoc('wallet_credits', cleanPhone);
+      const alreadyCredited = existingWallet && existingWallet.lastPaymentId === razorpay_payment_id;
+      const currentBal = Number(existingWallet?.balance || 0);
+      newWalletBalance = alreadyCredited ? currentBal : currentBal + verifiedAmountInr;
+
+      const userPayload = {
+        unlocked: true,
+        paymentStatus: 'paid',
+        advancePaid: verifiedAmountInr,
+        walletBalance: newWalletBalance,
+        razorpayPaymentId: razorpay_payment_id,
+        razorpayOrderId: razorpay_order_id,
+        phone: cleanPhone,
+        paidAt: now,
+        unlockedAt: now,
+        updatedAt: now
+      };
+
+      const docKeys = [cleanPhone, `phone_${cleanPhone}`, `91${cleanPhone}`];
+      const patchResults = await Promise.all(
+        docKeys.map(k => patchFirestoreDoc('wholesale_users', k, userPayload))
+      );
+
+      if (!alreadyCredited) {
+        await patchFirestoreDoc('wallet_credits', cleanPhone, {
+          phone: cleanPhone,
+          balance: newWalletBalance,
+          lastPaymentId: razorpay_payment_id,
+          updatedAt: now
+        });
+      }
+
+      wholesaleUnlocked = patchResults.some(r => r.ok);
     }
+
+    return res.status(200).json({
+      status: 'success',
+      verified: true,
+      amount: verifiedAmountInr,
+      wholesaleUnlocked,
+      walletBalance: newWalletBalance
+    });
   } catch (err) {
-    console.error('❌ Error verifying Razorpay signature:', err);
+    console.error('❌ Error verifying Razorpay signature:', err.message);
     return res.status(500).json({ error: 'Internal Server Error' });
   }
 };

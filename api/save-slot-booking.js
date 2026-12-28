@@ -3,103 +3,107 @@
 //  Exposed at https://www.vfsjewels.store/api/save-slot-booking
 // ============================================================
 
-const https = require('https');
+const {
+  setCors,
+  normalizePhone10,
+  verifyRazorpaySignature,
+  fetchRazorpayPayment,
+  verifyFirebaseAdminToken,
+  patchFirestoreDoc,
+  sendWhatsAppMessage
+} = require('../lib/vfs-server');
 
-const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
-const VERSION = 'v19.0';
-const ADMIN_PHONE = '919025327860';
-
-function sendWhatsAppText(toPhone, message) {
-  return new Promise((resolve) => {
-    if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) return resolve();
-    const payload = JSON.stringify({
-      messaging_product: 'whatsapp',
-      to: toPhone,
-      type: 'text',
-      text: { body: message }
-    });
-
-    const options = {
-      hostname: 'graph.facebook.com',
-      path: `/${VERSION}/${PHONE_NUMBER_ID}/messages`,
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${WHATSAPP_TOKEN}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(payload)
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      let body = '';
-      res.on('data', chunk => body += chunk);
-      res.on('end', () => resolve());
-    });
-    req.on('error', () => resolve());
-    req.write(payload);
-    req.end();
-  });
-}
-
-function saveSlotToFirestore(slotData) {
-  return new Promise((resolve) => {
-    const cleanPhone = (slotData.phone || '').replace(/\D/g, '').slice(-10);
-    const todayStr = slotData.date || new Date().toISOString().split('T')[0];
-    const docId = 'SLOT_' + todayStr + '_' + cleanPhone;
-    const fields = {
-      date: { stringValue: todayStr },
-      name: { stringValue: slotData.name || '' },
-      phone: { stringValue: cleanPhone },
-      city: { stringValue: slotData.city || '' },
-      slotFee: { doubleValue: Number(slotData.slotFee) || 500 },
-      paymentId: { stringValue: slotData.paymentId || 'SLOT_PAID_CONFIRMED' },
-      bookedAt: { integerValue: Date.now() }
-    };
-    const data = JSON.stringify({ fields });
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/vfs-jewellery/databases/(default)/documents/live_slot_bookings/${docId}`,
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-    const req = https.request(options, () => resolve());
-    req.on('error', () => resolve());
-    req.write(data);
-    req.end();
-  });
-}
+const ADMIN_PHONE = process.env.ADMIN_WHATSAPP_PHONE || '919025327860';
+const EXPECTED_SLOT_FEE_INR = 500;
 
 module.exports = async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST,GET,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  setCors(req, res, 'POST,OPTIONS');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
 
   try {
-    const { name, phone, city, paymentId, slotFee } = req.body || {};
-    const cleanPhone = (phone || '').replace(/\D/g, '');
+    const {
+      name,
+      phone,
+      city,
+      date,
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature
+    } = req.body || {};
 
-    await saveSlotToFirestore({ name, phone: cleanPhone, city, paymentId, slotFee: slotFee || 500 });
+    const cleanPhone = normalizePhone10(phone);
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ error: 'Valid 10-digit phone number is required' });
+    }
 
-    const adminMsg = `📹 *NEW LIVE SESSION SLOT BOOKING!*
+    // Require either verified Razorpay payment signature OR authenticated admin
+    const admin = await verifyFirebaseAdminToken(req);
+    let verifiedFee = EXPECTED_SLOT_FEE_INR;
+    let verifiedPaymentId = 'ADMIN_BOOKING';
+
+    if (!admin) {
+      const sigCheck = await verifyRazorpaySignature(razorpay_order_id, razorpay_payment_id, razorpay_signature);
+      if (!sigCheck.ok) {
+        return res.status(402).json({ error: sigCheck.error || 'Verified payment required to book a slot' });
+      }
+      const payment = await fetchRazorpayPayment(razorpay_payment_id);
+      if (payment) {
+        if (!['captured', 'authorized'].includes(payment.status)) {
+          return res.status(402).json({ error: 'Slot payment has not been captured' });
+        }
+        const paidInr = Math.round(Number(payment.amount || 0) / 100);
+        if (paidInr < EXPECTED_SLOT_FEE_INR) {
+          return res.status(402).json({ error: `Slot booking fee must be at least ₹${EXPECTED_SLOT_FEE_INR}` });
+        }
+        verifiedFee = paidInr;
+      }
+      verifiedPaymentId = String(razorpay_payment_id);
+    }
+
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))
+      ? String(date)
+      : new Date().toISOString().split('T')[0];
+    const safeName = String(name || 'Valued Customer').trim().slice(0, 100);
+    const safeCity = String(city || '').trim().slice(0, 80);
+    const docId = `SLOT_${validDate}_${cleanPhone}`;
+
+    const dbRes = await patchFirestoreDoc('live_slot_bookings', docId, {
+      date: validDate,
+      name: safeName,
+      phone: cleanPhone,
+      city: safeCity,
+      slotFee: verifiedFee,
+      paymentId: verifiedPaymentId,
+      razorpayOrderId: razorpay_order_id ? String(razorpay_order_id) : '',
+      bookedAt: Date.now()
+    });
+
+    if (!dbRes.ok) {
+      console.warn('Slot booking Firestore warning:', dbRes.error);
+    }
+
+    const adminMsg =
+`📹 *NEW LIVE SESSION SLOT BOOKING!*
 ━━━━━━━━━━━━━━━━━━━━━━━
-👤 *Customer:* ${name || 'Valued Customer'}
-📱 *Phone:* +${cleanPhone.length === 10 ? '91' + cleanPhone : cleanPhone}
-📍 *City:* ${city || 'Not specified'}
-💳 *Slot Fee:* ₹${slotFee || 500} (PAID ✅)
-🕒 *Session:* Today 8:30 PM Live Preview
+👤 *Customer:* ${safeName}
+📱 *Phone:* +91${cleanPhone}
+📍 *City:* ${safeCity || 'Not specified'}
+💳 *Slot Fee:* ₹${verifiedFee} (PAID ✅)
+🧾 *Payment ID:* ${verifiedPaymentId}
+🕒 *Session:* ${validDate} — 8:30 PM Live Preview
 ━━━━━━━━━━━━━━━━━━━━━━━`;
 
-    await sendWhatsAppText(ADMIN_PHONE, adminMsg);
+    await sendWhatsAppMessage(ADMIN_PHONE, adminMsg);
 
-    return res.status(200).json({ success: true, message: 'Slot booking saved and admin notified via WhatsApp' });
+    return res.status(200).json({
+      success: true,
+      bookingId: docId,
+      message: 'Slot booking saved and admin notified via WhatsApp'
+    });
   } catch (err) {
-    console.error('Error saving slot:', err);
-    return res.status(500).json({ error: err.message });
+    console.error('Error saving slot:', err.message);
+    return res.status(500).json({ error: 'Internal Server Error' });
   }
 };

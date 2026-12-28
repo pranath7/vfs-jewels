@@ -3212,6 +3212,8 @@ async function finalizeOrderAndProceed(paymentMethod, transactionId = '') {
     renderProducts(currentFilter);
 
     // ── AUTO SEND WHATSAPP ORDER CONFIRMATION TO CUSTOMER ──
+    let signedInvoiceUrl = '';
+    let signedPhotoSlipUrl = '';
     try {
       const waResponse = await fetch('/api/send-order-whatsapp', {
         method: 'POST',
@@ -3220,6 +3222,8 @@ async function finalizeOrderAndProceed(paymentMethod, transactionId = '') {
       });
       const waResult = await waResponse.json();
       if (waResult.success) {
+        if (waResult.invoiceUrl) signedInvoiceUrl = waResult.invoiceUrl;
+        if (waResult.photoSlipUrl) signedPhotoSlipUrl = waResult.photoSlipUrl;
         console.log('✅ WhatsApp order confirmation sent to customer:', waResult.message);
       } else {
         console.warn('⚠️ WhatsApp notification failed (order still placed):', waResult.error || waResult.details);
@@ -3348,11 +3352,12 @@ ${itemsSummaryText}
 
   // 2. Photo Slip Download Button
   const photoSlipBtn = $('#btnDownloadPhotoSlip');
+  const orderPhoneQuery = encodeURIComponent(String(activeCheckoutOrder.phone || '').replace(/\D/g, '').slice(-10));
   if (photoSlipBtn) {
     const newPhotoSlipBtn = photoSlipBtn.cloneNode(true);
     photoSlipBtn.parentNode.replaceChild(newPhotoSlipBtn, photoSlipBtn);
     newPhotoSlipBtn.addEventListener('click', () => {
-      window.open(`/api/photo-slip?id=${orderIdClean}`, '_blank');
+      window.open(signedPhotoSlipUrl || `/api/photo-slip?id=${encodeURIComponent(orderIdClean)}&phone=${orderPhoneQuery}`, '_blank');
     });
   }
 
@@ -3362,7 +3367,7 @@ ${itemsSummaryText}
     const newPdfBtn = pdfBtn.cloneNode(true);
     pdfBtn.parentNode.replaceChild(newPdfBtn, pdfBtn);
     newPdfBtn.addEventListener('click', () => {
-      window.open(`/api/invoice?id=${orderIdClean}`, '_blank');
+      window.open(signedInvoiceUrl || `/api/invoice?id=${encodeURIComponent(orderIdClean)}&phone=${orderPhoneQuery}`, '_blank');
     });
   }
 
@@ -5066,7 +5071,7 @@ window.downloadCustomerInvoicePDF = async function(orderId) {
           42, 2nd Floor, Natwar Kurpa Complex,<br>
           Narayana Mudali Street, Sowcarpet, George Town,<br>
           Chennai, Tamil Nadu - 600001<br>
-          Email: accounts@vfsjewels.in | GSTIN: 33AAFVC8491A1ZX
+          Email: accounts@vfsjewels.store | GSTIN: 33AAFVC8491A1ZX
         </div>
         <div>
           <h4 style="margin: 0 0 6px 0; font-weight: 700; text-transform: uppercase; color: #555555;">Ship To:</h4>
@@ -6143,7 +6148,7 @@ function setupShoppingMode() {
 
         const configKeyId = window.VFS_CONFIG?.razorpay?.keyId;
 
-        const advanceAmount = window._royalAdvanceAmount || 1;
+        const advanceAmount = window._royalAdvanceAmount || 1000;
         const createRes = await fetch('/api/create-razorpay-order', {
           method: 'POST',
           headers: {
@@ -6193,8 +6198,8 @@ function setupShoppingMode() {
                   razorpay_order_id: response.razorpay_order_id,
                   razorpay_payment_id: response.razorpay_payment_id,
                   razorpay_signature: response.razorpay_signature,
-                  phone: cleanPhone,
-                  amount: paidUnlockFee
+                  purpose: 'wholesale_unlock',
+                  phone: cleanPhone
                 })
               });
 
@@ -6208,7 +6213,7 @@ function setupShoppingMode() {
                 rzpPayBtn.innerHTML = 'Unlocking Membership...';
                 
                 // Unlock membership & credit fee to customer wallet
-                const paidUnlockFee = advanceAmount || 1;
+                const paidUnlockFee = Number(verifyData.amount) || advanceAmount || 1000;
                 wholesaleUser.paymentStatus = 'paid';
                 wholesaleUser.unlocked = true;
                 wholesaleUser.advancePaid = (wholesaleUser.advancePaid || 0) + paidUnlockFee;
@@ -6274,16 +6279,16 @@ function setupShoppingMode() {
 
                 // ── SEND AUTOMATED WHATSAPP WELCOME MESSAGE ──
                 try {
-                  fetch('https://www.vfsjewels.store/api/send-wholesale-welcome', {
+                  fetch('/api/send-wholesale-welcome', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                       name: wholesaleUser.name || 'Reseller',
-                      shopName: wholesaleUser.shopName || '',
+                      businessName: wholesaleUser.shopName || wholesaleUser.businessName || '',
                       phone: wholesaleUser.phone,
-                      paymentStatus: 'paid',
-                      advancePaid: paidUnlockFee,
-                      razorpayPaymentId: response.razorpay_payment_id
+                      razorpay_order_id: response.razorpay_order_id,
+                      razorpay_payment_id: response.razorpay_payment_id,
+                      razorpay_signature: response.razorpay_signature
                     })
                   }).then(r => r.json()).then(res => {
                     console.log('✅ Wholesale Welcome WhatsApp sent:', res);
@@ -6649,7 +6654,7 @@ window.downloadInvoicePDF = async function(order) {
           42, 2nd Floor, Natwar Kurpa Complex,<br>
           Narayana Mudali Street, Sowcarpet, George Town,<br>
           Chennai, Tamil Nadu - 600001<br>
-          Email: accounts@vfsjewels.in | GSTIN: 33AAFVC8491A1ZX
+          Email: accounts@vfsjewels.store | GSTIN: 33AAFVC8491A1ZX
         </div>
         <div>
           <h4 style="margin: 0 0 6px 0; font-weight: 700; text-transform: uppercase; color: #555555;">Ship To:</h4>
@@ -6791,65 +6796,7 @@ function openWholesaleFunnel() {
   }
 }
 
-function openWholesaleLoginModal() {
-  const termsModal = document.getElementById('wholesaleTermsModal');
-  if (termsModal) termsModal.classList.remove('active');
-
-  const loginModal = document.getElementById('wholesaleLoginModal');
-  if (loginModal) {
-    if ($('#loginStepPhone')) $('#loginStepPhone').style.display = 'block';
-    if ($('#loginStepRegister')) $('#loginStepRegister').style.display = 'none';
-    loginModal.classList.add('active');
-  } else {
-    openWholesaleUnlockModal();
-  }
-}
-
-function openWholesaleUnlockModal() {
-  const loginModal = document.getElementById('wholesaleLoginModal');
-  if (loginModal) loginModal.classList.remove('active');
-
-  const unlockModal = document.getElementById('wholesaleUnlockModal');
-  if (unlockModal) {
-    const unlockAmountLabel = $('#unlockAmountLabel');
-    const unlockPriceText = $('#unlockPriceText');
-    const hasUnlockedBefore = (localStorage.getItem('vfs_wholesale_has_unlocked') === 'true');
-    const isFirstOrder = (!hasUnlockedBefore && (!wholesaleUser || !wholesaleUser.ordersCount || wholesaleUser.ordersCount === 0));
-    const feeAmount = isFirstOrder ? 1000 : 500;
-    
-    if (unlockAmountLabel) unlockAmountLabel.innerHTML = `₹${feeAmount.toLocaleString('en-IN')}`;
-    if (unlockPriceText) {
-      unlockPriceText.innerHTML = isFirstOrder
-        ? 'Pay ₹1,000 first order advance to unlock wholesale prices.'
-        : 'Pay ₹500 advance to unlock wholesale prices for your next order.';
-    }
-    
-    const payBtn = $('#btnUnlockRazorpayPay');
-    if (payBtn) {
-      payBtn.setAttribute('onclick', `window.triggerRazorpayUnlock(${feeAmount})`);
-      payBtn.innerHTML = `💳 PAY ₹${feeAmount.toLocaleString('en-IN')} SECURELY VIA RAZORPAY`;
-    }
-
-    unlockModal.classList.add('active');
-  } else {
-    completeWholesaleUnlock();
-  }
-}
-
-function completeWholesaleUnlock() {
-  const unlockModal = document.getElementById('wholesaleUnlockModal');
-  if (unlockModal) unlockModal.classList.remove('active');
-  
-  if (typeof wholesaleUnlocked !== 'undefined') {
-    wholesaleUnlocked = true;
-  }
-  localStorage.setItem('vfs_wholesale_unlocked', 'true');
-  switchModeSeamlessly('wholesale');
-  
-  if (typeof toast === 'function') {
-    toast('🎉 Wholesale Portal Unlocked! Welcome Reseller.');
-  }
-}
+// (Unified window.openWholesaleLoginModal / openWholesaleUnlockModal / completeWholesaleUnlock defined below)
 
 function switchModeSeamlessly(targetMode) {
   if (typeof shoppingMode !== 'undefined') {
@@ -7173,58 +7120,54 @@ window.triggerRazorpayUnlock = async function(amt) {
 
     const amountInPaise = Math.round(numAmt * 100);
 
-    let orderId = '';
-    let keyId = window.VFS_CONFIG?.razorpay?.keyId || 'rzp_live_vfs_jewels';
-
-    try {
-      const res = await fetch('/api/create-razorpay-order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: numAmt, currency: 'INR', receipt: 'adv_' + Date.now() })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.id) orderId = data.id;
-        if (data.keyId) keyId = data.keyId;
-      }
-    } catch(e) {
-      console.warn("Backend Razorpay order creation note:", e);
+    const createRes = await fetch('/api/create-razorpay-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: numAmt, currency: 'INR', receipt: 'adv_' + Date.now() })
+    });
+    const createData = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !createData.id || !createData.keyId) {
+      alert(createData.error || 'Online payments are currently unavailable. Please try again later.');
+      return;
     }
 
     const options = {
-      key: keyId,
-      amount: amountInPaise,
+      key: createData.keyId,
+      amount: createData.amount || amountInPaise,
       currency: "INR",
       name: "VFS JEWELS",
       description: `Wholesale Portal Access ₹${numAmt.toLocaleString('en-IN')} Advance`,
       image: "https://res.cloudinary.com/cwx4zame/image/upload/v1783183760/ze9xek1cled8puy6vfex.png",
-      order_id: orderId || undefined,
+      order_id: createData.id,
       handler: async function (response) {
-        console.log("Razorpay Payment Success:", response);
-        
-        let pPhone = (localStorage.getItem('vfs_customer_phone') || localStorage.getItem('vfs_phone') || (response && response.contact) || savedPhone || '').replace(/\D/g, '').slice(-10);
+        let pPhone = (localStorage.getItem('vfs_customer_phone') || localStorage.getItem('vfs_phone') || savedPhone || '').replace(/\D/g, '').slice(-10);
         let pName = localStorage.getItem('vfs_customer_name') || savedName || 'Wholesale Member';
         let pBiz = localStorage.getItem('vfs_business_name') || savedBiz || 'Reseller Business';
         let pAddr = localStorage.getItem('vfs_customer_address') || savedAddr || 'India';
         let pEmail = localStorage.getItem('vfs_customer_email') || savedEmail || '';
-        const paidUnlockFee = numAmt || 1000;
+        if (!pPhone || pPhone.length !== 10) pPhone = savedPhone;
 
-        if (!pPhone || pPhone.length !== 10) {
-          pPhone = savedPhone;
+        const verifyRes = await fetch('/api/verify-razorpay-payment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            razorpay_order_id: response.razorpay_order_id,
+            razorpay_payment_id: response.razorpay_payment_id,
+            razorpay_signature: response.razorpay_signature,
+            purpose: 'wholesale_unlock',
+            phone: pPhone
+          })
+        });
+        const verifyData = await verifyRes.json().catch(() => ({}));
+        if (!verifyRes.ok || !verifyData.verified) {
+          alert('Payment verification failed: ' + (verifyData.error || 'Please contact support with your payment ID.'));
+          return;
         }
 
-        // Calculate instant new wallet balance
-        let currentBal = 0;
-        try {
-          if (window.VFS_DB && window.VFS_DB.getCustomerWalletBalance) {
-            currentBal = await window.VFS_DB.getCustomerWalletBalance(pPhone);
-          } else {
-            currentBal = parseFloat(localStorage.getItem('vfs_wallet_balance') || '0');
-          }
-        } catch(e) {
-          currentBal = parseFloat(localStorage.getItem('vfs_wallet_balance') || '0');
-        }
-        const newBal = (Number(currentBal) || 0) + paidUnlockFee;
+        const paidUnlockFee = Number(verifyData.amount) || numAmt || 1000;
+        const newBal = verifyData.walletBalance !== null && verifyData.walletBalance !== undefined
+          ? Number(verifyData.walletBalance)
+          : (parseFloat(localStorage.getItem('vfs_wallet_balance') || '0') + paidUnlockFee);
 
         const docPayload = {
           name: pName,
@@ -7243,7 +7186,6 @@ window.triggerRazorpayUnlock = async function(amt) {
           updatedAt: Date.now()
         };
 
-        // 1. Instant local state & localStorage update
         localStorage.setItem('vfs_wholesale_unlocked', 'true');
         localStorage.setItem('vfs_wholesale_paid', 'true');
         localStorage.setItem('vfs_wholesale_unlocked_date', new Date().toISOString());
@@ -7255,42 +7197,14 @@ window.triggerRazorpayUnlock = async function(amt) {
         document.documentElement.setAttribute('data-shopping-mode', 'wholesale');
         if (typeof wholesaleUnlocked !== 'undefined') wholesaleUnlocked = true;
 
-        // 2. Save to Firestore wholesale_users & wallet_credits for real-time Admin Panel sync
-        try {
-          if (window.VFS_CLOUD_ACTIVE && window.db) {
-            await window.db.collection('wholesale_users').doc(pPhone).set(docPayload, { merge: true });
-            await window.db.collection('wholesale_users').doc('phone_' + pPhone).set(docPayload, { merge: true });
-            await window.db.collection('wholesale_users').doc('91' + pPhone).set(docPayload, { merge: true });
-            await window.db.collection('wallet_credits').doc(pPhone).set({ phone: pPhone, balance: newBal, updatedAt: Date.now() }, { merge: true });
-            console.log('✅ Instant Firestore customer & wallet balance sync completed:', pPhone, newBal);
-          }
-        } catch (dbErr) {
-          console.error("Firestore customer save error:", dbErr);
-        }
-
-        // 3. Save to localStorage wholesale_users map
         try {
           const mockUsers = JSON.parse(localStorage.getItem('vfs_wholesale_users') || '{}');
           mockUsers[pPhone] = docPayload;
-          mockUsers['phone_' + pPhone] = docPayload;
-          mockUsers['91' + pPhone] = docPayload;
           localStorage.setItem('vfs_wholesale_users', JSON.stringify(mockUsers));
-        } catch(lsErr) {
-          console.warn('Localstorage wholesale_users note:', lsErr);
-        }
+        } catch(lsErr) {}
 
-        // 4. Save to VFS_DB helper if available
-        if (window.VFS_DB && window.VFS_DB.saveWalletBalance) {
-          try {
-            await window.VFS_DB.saveWalletBalance(pPhone, newBal);
-          } catch (wErr) {
-            console.error("Wallet balance credit error:", wErr);
-          }
-        }
-
-        // 5. Trigger backend API for WhatsApp welcome & server-side sync
         try {
-          fetch('https://www.vfsjewels.store/api/send-wholesale-welcome', {
+          fetch('/api/send-wholesale-welcome', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -7299,18 +7213,15 @@ window.triggerRazorpayUnlock = async function(amt) {
               phone: pPhone,
               address: pAddr,
               email: pEmail,
-              paymentStatus: 'paid',
-              advancePaid: paidUnlockFee,
-              razorpayPaymentId: response.razorpay_payment_id || ''
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature
             })
-          });
-        } catch(waErr) {
-          console.warn('WhatsApp confirmation note:', waErr);
-        }
+          }).catch(() => {});
+        } catch(waErr) {}
 
-        // 5. Unlock wholesale & alert user
         window.completeWholesaleUnlock();
-        alert(`🎉 Payment successful! Your Wholesale Portal is unlocked and ₹${paidUnlockFee} has been automatically credited to your wallet (+91 ${pPhone})!`);
+        alert(`🎉 Payment verified! Your Wholesale Portal is unlocked and ₹${paidUnlockFee.toLocaleString('en-IN')} has been credited to your wallet (+91 ${pPhone})!`);
       },
       prefill: {
         name: savedName,
@@ -7610,69 +7521,49 @@ window.triggerRazorpaySlotBooking = async function(slotData = {}) {
       });
     }
 
-    const savedPhone = slotData.phone || localStorage.getItem('vfs_customer_phone') || '9025327860';
+    const savedPhone = slotData.phone || localStorage.getItem('vfs_customer_phone') || '';
     const savedName = slotData.name || localStorage.getItem('vfs_customer_name') || 'Customer';
 
-    let orderId = '';
-    let keyId = window.VFS_CONFIG?.razorpay?.keyId || 'rzp_live_vfs_jewels';
-
-    try {
-      const res = await fetch('/api/create-razorpay-order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: 500, currency: 'INR', receipt: 'slot_' + Date.now() })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.id) orderId = data.id;
-        if (data.keyId) keyId = data.keyId;
-      }
-    } catch(e) {
-      console.warn("Backend Razorpay order creation note:", e);
+    const createRes = await fetch('/api/create-razorpay-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: 500, currency: 'INR', receipt: 'slot_' + Date.now() })
+    });
+    const createData = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !createData.id || !createData.keyId) {
+      alert(createData.error || 'Slot booking payments are temporarily unavailable.');
+      return;
     }
 
     const options = {
-      key: keyId,
-      amount: 50000, // ₹500 in paise
+      key: createData.keyId,
+      amount: createData.amount || 50000,
       currency: "INR",
       name: "VFS JEWELS",
       description: "Live 8:30 PM Video Session Slot Booking (₹500)",
       image: "https://res.cloudinary.com/cwx4zame/image/upload/v1783183760/ze9xek1cled8puy6vfex.png",
-      order_id: orderId || undefined,
+      order_id: createData.id,
       handler: async function (response) {
-        console.log('Slot Booking Payment Success:', response);
-
-        const paymentId = response.razorpay_payment_id || 'SLOT_PAID_' + Date.now();
         const todayStr = new Date().toISOString().split('T')[0];
-
-        // 1. Save booking to Firestore live_slot_bookings (Client SDK)
         const cleanPhone = String(savedPhone || '').replace(/\D/g, '').slice(-10);
-        try {
-          if (window.db) {
-            const docId = 'SLOT_' + todayStr + '_' + cleanPhone;
-            await window.db.collection('live_slot_bookings').doc(docId).set({
-              date: todayStr,
-              name: savedName,
-              phone: cleanPhone,
-              city: slotData.city || '',
-              slotFee: 500,
-              paymentId: paymentId,
-              bookedAt: Date.now()
-            }, { merge: true });
-          }
-        } catch(dbErr) {
-          console.warn('Firestore slot booking save note:', dbErr);
-        }
 
-        // 2. Save via serverless API (notifies WhatsApp admin)
-        try {
-          fetch('/api/save-slot-booking', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: savedName, phone: cleanPhone, city: slotData.city || '', slotFee: 500, paymentId, date: todayStr })
-          });
-        } catch(apiErr) {
-          console.warn('API slot save note:', apiErr);
+        const apiRes = await fetch('/api/save-slot-booking', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: savedName,
+            phone: cleanPhone,
+            city: slotData.city || '',
+            date: todayStr,
+            razorpay_order_id: response.razorpay_order_id,
+            razorpay_payment_id: response.razorpay_payment_id,
+            razorpay_signature: response.razorpay_signature
+          })
+        });
+        const apiData = await apiRes.json().catch(() => ({}));
+        if (!apiRes.ok) {
+          alert('Slot booking verification failed: ' + (apiData.error || 'Please contact support.'));
+          return;
         }
 
         // 3. Show Toast Confirmation

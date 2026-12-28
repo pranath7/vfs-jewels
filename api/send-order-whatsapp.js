@@ -1,301 +1,201 @@
 // ============================================================
 //  VFS Jewels — WhatsApp Order Confirmation API (Vercel Serverless)
 //  Exposed at https://www.vfsjewels.store/api/send-order-whatsapp
-//  Sends automated WhatsApp text summary + PDF Tax Invoice + PDF Photo Slip
 // ============================================================
 
-const https = require('https');
-
-const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
-const VERSION = 'v19.0';
-const PROJECT_ID = 'vfs-jewellery';
-
-function sendWhatsAppPayload(payloadData) {
-  return new Promise((resolve, reject) => {
-    const data = JSON.stringify(payloadData);
-
-    const options = {
-      hostname: 'graph.facebook.com',
-      path: `/${VERSION}/${PHONE_NUMBER_ID}/messages`,
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${WHATSAPP_TOKEN}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      let body = '';
-      res.on('data', (chunk) => body += chunk);
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(body);
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve(parsed);
-          } else {
-            reject(parsed);
-          }
-        } catch (e) {
-          reject({ error: body });
-        }
-      });
-    });
-
-    req.on('error', reject);
-    req.write(data);
-    req.end();
-  });
-}
-
-function saveOrderToFirestore(order) {
-  return new Promise((resolve) => {
-    const cleanId = String(order.id || 'J7001').replace('#', '').trim();
-    const fields = {};
-
-    for (let k in order) {
-      const v = order[k];
-      if (k === 'id') {
-        fields['id'] = { stringValue: '#' + cleanId };
-      } else if (typeof v === 'number') {
-        fields[k] = { doubleValue: v };
-      } else if (typeof v === 'string') {
-        fields[k] = { stringValue: v };
-      } else if (typeof v === 'boolean') {
-        fields[k] = { booleanValue: v };
-      } else if (Array.isArray(v)) {
-        const arrayVals = [];
-        v.forEach(item => {
-          const itemMap = {};
-          for (let ik in item) {
-            const iv = item[ik];
-            if (typeof iv === 'number') {
-              itemMap[ik] = { doubleValue: iv };
-            } else if (typeof iv === 'boolean') {
-              itemMap[ik] = { booleanValue: iv };
-            } else {
-              itemMap[ik] = { stringValue: String(iv || '') };
-            }
-          }
-          arrayVals.push({ mapValue: { fields: itemMap } });
-        });
-        fields[k] = { arrayValue: { values: arrayVals } };
-      }
-    }
-
-    const postData = JSON.stringify({ fields: fields });
-    // Use PATCH to upsert cleanId document cleanly without creating duplicate
-    const path = `/v1/projects/${PROJECT_ID}/databases/(default)/documents/orders/${encodeURIComponent(cleanId)}`;
-
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: path,
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(postData)
-      }
-    };
-
-    const req = https.request(options, () => {
-      // Also silently cleanup legacy hash document if present
-      const delReq = https.request({
-        hostname: 'firestore.googleapis.com',
-        path: `/v1/projects/${PROJECT_ID}/databases/(default)/documents/orders/${encodeURIComponent('#' + cleanId)}`,
-        method: 'DELETE'
-      }, () => resolve());
-      delReq.on('error', () => resolve());
-      delReq.end();
-    });
-    req.on('error', () => resolve());
-    req.write(postData);
-    req.end();
-  });
-}
-
-function logToFirestore(logData) {
-  return new Promise((resolve) => {
-    const data = JSON.stringify({
-      fields: {
-        timestamp: { integerValue: Date.now() },
-        recipient: { stringValue: logData.recipient || 'Customer' },
-        phone: { stringValue: logData.phone || '' },
-        type: { stringValue: logData.type || 'Order Notification' },
-        orderId: { stringValue: logData.orderId || '' },
-        status: { stringValue: logData.status || 'SENT' },
-        messageId: { stringValue: logData.messageId || '' },
-        preview: { stringValue: (logData.preview || '').substring(0, 150) }
-      }
-    });
-
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/${PROJECT_ID}/databases/(default)/documents/whatsapp_logs`,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-
-    const req = https.request(options, () => resolve());
-    req.on('error', () => resolve());
-    req.write(data);
-    req.end();
-  });
-}
+const {
+  setCors,
+  escapeHtml,
+  sanitizeDocId,
+  normalizePhoneWa,
+  buildSignedDocUrls,
+  verifyFirebaseAdminToken,
+  getFirestoreDoc,
+  patchFirestoreDoc,
+  sendWhatsAppMessage,
+  logWhatsAppEvent
+} = require('../lib/vfs-server');
+const { sendTelegramMessage, sendTelegramDocumentUrl } = require('./lib/telegram');
 
 module.exports = async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  setCors(req, res, 'POST,OPTIONS');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
-
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method Not Allowed' });
-  }
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
 
   try {
-    // Custom Direct Message Handler (Consolidated to keep Serverless Functions <= 12)
-    if (req.query.action === 'custom' || req.body.message) {
-      const { phone, message, recipientName, orderId } = req.body;
+    const body = req.body || {};
+
+    // ── Custom Direct Message Handler (ADMIN-ONLY!) ──
+    if (req.query?.action === 'custom' || body.message) {
+      const admin = await verifyFirebaseAdminToken(req);
+      if (!admin) {
+        return res.status(401).json({ error: 'Unauthorized: admin authentication required' });
+      }
+      const { phone, message, recipientName, orderId } = body;
       if (!phone || !message) {
         return res.status(400).json({ error: 'Missing required fields: phone, message' });
       }
-      let cleanPhone = phone.toString().replace(/\D/g, '');
-      if (cleanPhone.length === 10) cleanPhone = '91' + cleanPhone;
+      const cleanPhone = normalizePhoneWa(phone);
+      const waRes = await sendWhatsAppMessage(cleanPhone, String(message).slice(0, 2000));
+      if (!waRes.ok) {
+        return res.status(502).json({ error: 'Failed to send WhatsApp message' });
+      }
 
-      const whatsappRes = await sendWhatsAppPayload({
-        messaging_product: 'whatsapp',
-        to: cleanPhone,
-        type: 'text',
-        text: { body: message }
-      });
-
-      const msgId = whatsappRes?.messages?.[0]?.id || '';
-      await logToFirestore({
+      await logWhatsAppEvent({
         recipient: recipientName || 'Customer',
         phone: cleanPhone,
         type: 'Custom Message',
         orderId: orderId || '',
         status: 'SENT',
-        messageId: msgId,
-        preview: message
+        messageId: waRes.messageId,
+        preview: String(message)
       });
 
-      return res.status(200).json({ success: true, messageId: msgId });
+      return res.status(200).json({ success: true, messageId: waRes.messageId });
     }
 
-    const order = req.body;
+    // ── Order Confirmation Notification Handler ──
+    const order = body;
+    const cleanId = sanitizeDocId(order.id || '');
+    const customerPhone = normalizePhoneWa(order.phone || '');
+    const totalNum = Number(order.total);
 
-    if (!order || !order.phone || !order.id || order.total === undefined || order.total === null) {
-      return res.status(400).json({ error: 'Missing required order fields' });
+    if (!cleanId || customerPhone.length < 10 || !Number.isFinite(totalNum) || totalNum < 0) {
+      return res.status(400).json({ error: 'Missing or invalid required order fields (id, phone, total)' });
     }
 
-    // 1. Save full order details to Firestore
-    await saveOrderToFirestore(order);
+    // Do not allow an unauthenticated caller to overwrite an existing order's status to paid
+    const existing = await getFirestoreDoc('orders', cleanId);
+    const items = Array.isArray(order.items) ? order.items.slice(0, 100) : [];
+    const safeName = String(order.name || 'Valued Customer').trim().slice(0, 100);
+    const safeAddress = String(order.address || 'N/A').trim().slice(0, 300);
+    const safeCity = String(order.city || '').trim().slice(0, 80);
+    const safePincode = String(order.pincode || '').replace(/\D/g, '').slice(0, 10);
+    const safeCarrier = String(order.carrier || 'DTDC Express').trim().slice(0, 60);
+    const safePaymentMethod = String(order.paymentMethod || 'Online / Wallet Credit').trim().slice(0, 60);
+    const shipping = (order.shipping !== undefined && order.shipping !== null && order.shipping !== '') ? Number(order.shipping) : 90;
+    const subtotal = (order.subtotal !== undefined && order.subtotal !== null && order.subtotal !== '') ? Number(order.subtotal) : totalNum;
+    const gstAmount = (order.gstAmount !== undefined && order.gstAmount !== null && order.gstAmount !== '') ? Number(order.gstAmount) : Math.round((subtotal * 3) / 103);
 
-    let customerPhone = order.phone.toString().replace(/\D/g, '');
-    if (customerPhone.length === 10) {
-      customerPhone = '91' + customerPhone;
+    if (!existing) {
+      const sanitizedOrder = {
+        id: `#${cleanId}`,
+        name: safeName,
+        phone: customerPhone.slice(-10),
+        address: safeAddress,
+        city: safeCity,
+        pincode: safePincode,
+        carrier: safeCarrier,
+        paymentMethod: safePaymentMethod,
+        date: String(order.date || new Date().toLocaleDateString('en-IN')).slice(0, 40),
+        status: existing?.status || (order.status === 'paid' ? 'pending' : String(order.status || 'pending').slice(0, 30)),
+        subtotal,
+        shipping,
+        gstAmount,
+        couponDiscount: Number(order.couponDiscount || 0),
+        walletDiscount: Number(order.walletDiscount || 0),
+        advanceAdjusted: Number(order.advanceAdjusted || 0),
+        total: totalNum,
+        items: items.map(it => ({
+          id: it.id !== undefined ? String(it.id) : '',
+          name: String(it.name || 'Jewellery Item').slice(0, 120),
+          qty: Math.max(1, Number(it.qty || 1)),
+          price: Math.max(0, Number(it.price || 0)),
+          sku: String(it.sku || '').slice(0, 60),
+          img: String(it.img || '').slice(0, 500)
+        })),
+        createdAt: Date.now()
+      };
+      await patchFirestoreDoc('orders', cleanId, sanitizedOrder);
     }
 
-    // 2. Dispatch Instant Telegram Alert + PDF Invoice & Photo Slip FIRST
-    const cleanId = String(order.id || 'J7001').replace('#', '').trim();
-    const invoiceUrl = `https://www.vfsjewels.store/api/invoice?id=${cleanId}`;
-    const photoSlipUrl = `https://www.vfsjewels.store/api/photo-slip?id=${cleanId}`;
+    const { invoiceUrl, photoSlipUrl } = buildSignedDocUrls(cleanId);
 
+    // 1. Dispatch Telegram Alert + signed PDF links
     try {
-      const { sendTelegramMessage, sendTelegramDocumentUrl } = require('./lib/telegram');
-      const itemsListStr = (order.items || []).map(i => `• <b>${i.name || ('Item #' + i.id)}</b> × ${i.qty || 1} — ₹${(i.price || 0) * (i.qty || 1)}`).join('\n');
-      
-      const telegramText = `
-🎉 <b>NEW ORDER RECEIVED — VFS JEWELS</b>
+      const itemsListStr = items.map(i =>
+        `• <b>${escapeHtml(i.name || ('Item #' + i.id))}</b> × ${Number(i.qty || 1)} — ₹${Number(i.price || 0) * Number(i.qty || 1)}`
+      ).join('\n');
 
-📦 <b>Order ID:</b> ${order.id}
-👤 <b>Customer:</b> ${order.name || 'Valued Customer'}
-📞 <b>Phone:</b> +${customerPhone}
-📍 <b>Address:</b> ${order.address || 'N/A'}, ${order.city || ''} (${order.pincode || ''})
-💳 <b>Payment Mode:</b> ${order.paymentMethod || 'Online / Wallet Credit'}
-💰 <b>Total Amount:</b> ₹${order.total !== undefined ? order.total : (order.amount || 0)}
+      const telegramText =
+`🎉 <b>NEW ORDER RECEIVED — VFS JEWELS</b>
+
+📦 <b>Order ID:</b> #${escapeHtml(cleanId)}
+👤 <b>Customer:</b> ${escapeHtml(safeName)}
+📞 <b>Phone:</b> +${escapeHtml(customerPhone)}
+📍 <b>Address:</b> ${escapeHtml(safeAddress)}, ${escapeHtml(safeCity)} (${escapeHtml(safePincode)})
+💳 <b>Payment Mode:</b> ${escapeHtml(safePaymentMethod)}
+💰 <b>Total Amount:</b> ₹${totalNum}
 
 🛍️ <b>Items Ordered:</b>
-${itemsListStr}
+${itemsListStr || '• Jewellery Order'}
 
 📄 <b>Attached Documents:</b>
 1. Tax Invoice PDF
-2. Photo Packing Slip PDF
-      `.trim();
+2. Photo Packing Slip PDF`;
 
       await sendTelegramMessage(telegramText, 'HTML');
-      await sendTelegramDocumentUrl(invoiceUrl, `📄 Tax Invoice PDF — Order ${order.id}`);
-      await sendTelegramDocumentUrl(photoSlipUrl, `🖼️ Packing Photo Slip PDF — Order ${order.id}`);
-      console.log(`✈️ Telegram order notification & PDFs dispatched for ${order.id}`);
-    } catch(telegramErr) {
-      console.warn('⚠️ Telegram notification warning:', telegramErr.message || telegramErr);
+      if (invoiceUrl) await sendTelegramDocumentUrl(invoiceUrl, `📄 Tax Invoice PDF — Order #${escapeHtml(cleanId)}`);
+      if (photoSlipUrl) await sendTelegramDocumentUrl(photoSlipUrl, `🖼️ Packing Photo Slip PDF — Order #${escapeHtml(cleanId)}`);
+    } catch (telegramErr) {
+      console.warn('⚠️ Telegram notification warning:', telegramErr.message);
     }
 
-    // 3. Attempt WhatsApp API dispatch (Graceful fallback if WhatsApp token fails)
-    let whatsappSuccess = false;
-    try {
-      let itemsList = '';
-      if (order.items && Array.isArray(order.items)) {
-        order.items.forEach((item, idx) => {
-          itemsList += `${idx + 1}. ${item.name} × ${item.qty} — ₹${item.price * item.qty}\n`;
-        });
-      }
+    // 2. Attempt WhatsApp Cloud API dispatch
+    const waItemsList = items.map((item, idx) =>
+      `${idx + 1}. ${item.name} × ${Number(item.qty || 1)} — ₹${Number(item.price || 0) * Number(item.qty || 1)}`
+    ).join('\n');
 
-      let textMessage = 
+    const textMessage =
 `💎 *VFS JEWELS — ORDER CONFIRMED!* 💎
 ━━━━━━━━━━━━━━━━━━━━━━━
-Hello *${order.name || 'Valued Customer'}*! 🎉
+Hello *${safeName}*! 🎉
 
 Your order has been received and confirmed.
 
-🧾 *Order ID:* ${order.id}
+🧾 *Order ID:* #${cleanId}
 📅 *Date:* ${order.date || new Date().toLocaleDateString('en-IN')}
 ━━━━━━━━━━━━━━━━━━━━━━━
-📦 *Items Ordered (${order.items ? order.items.length : 1} Products):*
-${itemsList || '1. Jewellery Order\n'}
+📦 *Items Ordered (${items.length || 1} Products):*
+${waItemsList || '1. Jewellery Order'}
 ━━━━━━━━━━━━━━━━━━━━━━━
-💰 *Subtotal:* ₹${order.subtotal || order.total}
-🏷️ *GST (3% Included):* ₹${order.gstAmount || 0}
-🚚 *Delivery Fee:* ₹${order.shipping || 90}
+💰 *Subtotal:* ₹${subtotal}
+🏷️ *GST (3% Included):* ₹${gstAmount}
+🚚 *Delivery Fee:* ${shipping === 0 ? 'FREE' : '₹' + shipping}
 ━━━━━━━━━━━━━━━━━━━━━━━
-✅ *Grand Total: ₹${order.total}*
+✅ *Grand Total: ₹${totalNum}*
 ━━━━━━━━━━━━━━━━━━━━━━━
 
 📍 *Delivery Address:*
-${order.address || ''}, ${order.city || ''} - ${order.pincode || ''}
-🚛 *Carrier:* ${order.carrier || 'DTDC Express'}
+${safeAddress}, ${safeCity} - ${safePincode}
+🚛 *Carrier:* ${safeCarrier}
 
-📄 _Your official PDF Tax Invoice & Photo Slip are attached below!_`;
+📄 *Tax Invoice:* ${invoiceUrl}
+📸 *Photo Slip:* ${photoSlipUrl}`;
 
-      await sendWhatsAppPayload({
-        messaging_product: 'whatsapp',
-        to: customerPhone,
-        type: 'text',
-        text: { body: textMessage }
-      });
-      whatsappSuccess = true;
-    } catch(waErr) {
-      console.warn('⚠️ WhatsApp API notice:', waErr.message || waErr);
-    }
+    const waResult = await sendWhatsAppMessage(customerPhone, textMessage);
+    await logWhatsAppEvent({
+      recipient: safeName,
+      phone: customerPhone,
+      type: 'Order Notification',
+      orderId: `#${cleanId}`,
+      status: waResult.ok ? 'SENT' : 'FAILED',
+      messageId: waResult.messageId || '',
+      preview: `Order #${cleanId} confirmation (₹${totalNum})`
+    });
 
     return res.status(200).json({
       success: true,
-      invoiceUrl: invoiceUrl,
-      photoSlipUrl: photoSlipUrl,
-      message: `Order confirmation, PDF Invoice, and PDF Photo Slip sent to +${customerPhone}`
+      whatsappSent: waResult.ok,
+      invoiceUrl,
+      photoSlipUrl,
+      message: waResult.ok
+        ? `Order confirmation sent to +${customerPhone}`
+        : `Order saved; WhatsApp delivery pending.`
     });
-
   } catch (err) {
-    console.error('❌ Error sending WhatsApp notification:', err);
-    return res.status(500).json({
-      error: 'Failed to send WhatsApp notification',
-      details: err.error?.message || err.message || JSON.stringify(err)
-    });
+    console.error('❌ Error in send-order-whatsapp:', err.message);
+    return res.status(500).json({ error: 'Internal Server Error' });
   }
 };

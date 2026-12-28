@@ -73,6 +73,25 @@ window.VFS_CONFIG = {
 window.VFS_PRODUCTS_CACHE = [];
 window.VFS_STOCK_CACHE = {};
 
+const ADMIN_ALLOWED_EMAILS = new Set(['admin@vfsjewels.store']);
+
+async function getAdminAuthHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  try {
+    const user = window.firebase && firebase.auth ? firebase.auth().currentUser : null;
+    if (user) {
+      const token = await user.getIdToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    }
+  } catch (e) {}
+  return headers;
+}
+
+const safeHref = (url) => {
+  const s = String(url || '').trim();
+  return /^https?:\/\//i.test(s) ? escapeHtml(s) : '#';
+};
+
 async function initCloudConfig() {
   try {
     const res = await fetch('../vfs-config.json');
@@ -83,38 +102,51 @@ async function initCloudConfig() {
         firebase.initializeApp(config.firebase);
         window.db = firebase.firestore();
         window.VFS_CLOUD_ACTIVE = true;
-        console.log("🔥 VFS Admin Cloud: Connected to Firestore.");
-        
-        // Setup Auth Listener
         initAuthListener();
-      } else {
-        bypassLoginLocalMode();
+        return;
       }
-    } else {
-      bypassLoginLocalMode();
     }
   } catch (e) {
-    console.warn("⚠️ VFS Admin Cloud: Fallback to localStorage.", e);
-    bypassLoginLocalMode();
+    console.warn("⚠️ VFS Admin Cloud: Failed to initialize config.", e);
   }
+  showAuthRequiredError('Unable to load Firebase security configuration. Admin access is locked for safety.');
 }
 
-function bypassLoginLocalMode() {
+function showAuthRequiredError(message) {
   window.VFS_CLOUD_ACTIVE = false;
-  $('#loginPanel').style.display = 'none';
-  $('#adminLayout').style.display = 'block';
-  refreshCloudData();
+  const loginPanel = $('#loginPanel');
+  const adminLayout = $('#adminLayout');
+  const errorMsg = $('#loginErrorMsg');
+  if (loginPanel) loginPanel.style.display = 'flex';
+  if (adminLayout) adminLayout.style.display = 'none';
+  if (errorMsg) errorMsg.textContent = message;
 }
 
 function initAuthListener() {
   firebase.auth().onAuthStateChanged(async (user) => {
     if (user) {
-      console.log("👤 VFS Admin Auth: Logged in as", user.email);
+      let isAuthorizedAdmin = false;
+      try {
+        const tokenRes = await user.getIdTokenResult();
+        const email = String(user.email || '').toLowerCase();
+        isAuthorizedAdmin =
+          tokenRes.claims?.admin === true ||
+          (user.emailVerified && ADMIN_ALLOWED_EMAILS.has(email));
+      } catch (e) {}
+
+      if (!isAuthorizedAdmin) {
+        const errorMsg = $('#loginErrorMsg');
+        await firebase.auth().signOut().catch(() => {});
+        if (errorMsg) errorMsg.textContent = 'Access denied: this account does not have admin privileges.';
+        $('#loginPanel').style.display = 'flex';
+        $('#adminLayout').style.display = 'none';
+        return;
+      }
+
       $('#loginPanel').style.display = 'none';
       $('#adminLayout').style.display = 'block';
       await refreshCloudData();
     } else {
-      console.log("👤 VFS Admin Auth: Logged out.");
       $('#loginPanel').style.display = 'flex';
       $('#adminLayout').style.display = 'none';
     }
@@ -1010,7 +1042,7 @@ window.renderSearchCatalog = async function() {
   }
   
   if (matches.length === 0) {
-    resultBox.innerHTML = `<p class="search-placeholder" style="color:var(--color-danger)">❌ No products found for "${query}"</p>`;
+    resultBox.innerHTML = `<p class="search-placeholder" style="color:var(--color-danger)">❌ No products found for "${escapeHtml(query)}"</p>`;
     return;
   }
   
@@ -1691,9 +1723,7 @@ function renderOrderCard(order, container) {
 
 
 // ── Modern Luxury GST Tax Invoice Printing & PDF Generation ──
-window.printInvoice = async function(orderId) {
-  await window.downloadInvoicePDF(orderId);
-};
+// ── Dead shadowed printInvoice removed (uses hardened definition below) ──
 
 window.downloadInvoicePDF = async function(orderId) {
   const ordersList = await window.VFS_DB.getOrders();
@@ -1704,7 +1734,7 @@ window.downloadInvoicePDF = async function(orderId) {
   const items = Array.isArray(order.items) && order.items.length ? order.items : [{ name: 'Imitation Jewellery Items', qty: 1, price: Number(order.total || 0), id: 1 }];
 
   const subtotal = order.subtotal || items.reduce((s, i) => s + (i.price || 0) * (i.qty || 1), 0);
-  const shipping = order.shipping || 90;
+  const shipping = (order.shipping !== undefined && order.shipping !== null && order.shipping !== '') ? Number(order.shipping) : 90;
   const gstAmt = order.gstAmount || Math.round(subtotal * 3 / 103);
   const cgst = Math.round(gstAmt / 2);
   const sgst = gstAmt - cgst;
@@ -1749,7 +1779,7 @@ window.downloadInvoicePDF = async function(orderId) {
   if (couponAmt) {
     totalsHtml += `
       <tr>
-        <td style="padding: 4px 0; color: #27ae60;">Coupon Discount (${order.couponCode || ''}):</td>
+        <td style="padding: 4px 0; color: #27ae60;">Coupon Discount (${escapeHtml(order.couponCode || '')}):</td>
         <td style="text-align: right; font-weight: 700; padding: 4px 0; color: #27ae60;">-${fmt(couponAmt)}</td>
       </tr>
     `;
@@ -1781,7 +1811,7 @@ window.downloadInvoicePDF = async function(orderId) {
     <!DOCTYPE html>
     <html>
     <head>
-      <title>VFS Jewels Invoice ${order.id}</title>
+      <title>VFS Jewels Invoice ${escapeHtml(order.id)}</title>
       <style>
         body { font-family: 'Helvetica Neue', Arial, sans-serif; color: #121212; background: #fff; margin: 0; padding: 20px; }
         .invoice-box { max-width: 800px; margin: auto; border: 1px solid #D4AF37; padding: 30px; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.05); }
@@ -1813,10 +1843,10 @@ window.downloadInvoicePDF = async function(orderId) {
           <div class="invoice-title-badge">
             <h2>INVOICE</h2>
             <div style="font-size: 9pt; margin-top: 4px;">
-              <strong>Invoice ID:</strong> INV-${order.id.replace('#', '')}<br>
-              <strong>Order ID:</strong> ${order.id}<br>
-              <strong>Date:</strong> ${order.date || new Date().toLocaleDateString('en-IN')}<br>
-              <strong>Payment:</strong> <span style="color:#27ae60;">${order.paymentMethod || 'Online Paid'}</span>
+              <strong>Invoice ID:</strong> INV-${escapeHtml(String(order.id || '').replace('#', ''))}<br>
+              <strong>Order ID:</strong> ${escapeHtml(order.id)}<br>
+              <strong>Date:</strong> ${escapeHtml(order.date || new Date().toLocaleDateString('en-IN'))}<br>
+              <strong>Payment:</strong> <span style="color:#27ae60;">${escapeHtml(order.paymentMethod || 'Online Paid')}</span>
             </div>
           </div>
         </div>
@@ -1944,7 +1974,7 @@ window.markOrderPaid = async function(orderId) {
     adminToast(`Payment confirmed for Order ${orderId} 💳`);
     
     // Log Simulated SMS
-    const smsMsg = `VFS Jewels: Payment confirmed for Order ${order.id}. Your invoice is ready! Track at http://localhost:8283/index.html`;
+    const smsMsg = `VFS Jewels: Payment confirmed for Order ${order.id}. Your invoice is ready! Track at https://www.vfsjewels.store/`;
     logSimulatedSMS(order.phone, smsMsg);
     
     await loadDashboard();
@@ -2088,7 +2118,7 @@ async function assignTrackingId(orderId, trackingId) {
     await window.VFS_DB.updateOrder(orderId, { trackingId: trackingId, status: 'dispatched' });
     
     // Log Simulated SMS
-    const smsMsg = `VFS Jewels: Order ${order.id} shipped via ${order.carrier}. Tracking ID: ${order.trackingId}. Track at http://localhost:8283/index.html`;
+    const smsMsg = `VFS Jewels: Order ${order.id} shipped via ${order.carrier}. Tracking ID: ${order.trackingId}. Track at https://www.vfsjewels.store/`;
     logSimulatedSMS(order.phone, smsMsg);
     
     // Send automated simulated notification to Customer WhatsApp
@@ -2174,9 +2204,9 @@ window.printInvoice = async function(orderId) {
   const tableRows = order.items.map((item, idx) => `
     <tr>
       <td>${idx + 1}</td>
-      <td><strong>${item.name}</strong><br><span style="font-size:8pt;color:#666">Imitation Fashion Jewellery</span></td>
+      <td><strong>${escapeHtml(item.name)}</strong><br><span style="font-size:8pt;color:#666">Imitation Fashion Jewellery</span></td>
       <td>${fmt(item.price)}</td>
-      <td>${item.qty}</td>
+      <td>${escapeHtml(item.qty)}</td>
       <td class="text-right">${fmt(item.price * item.qty)}</td>
     </tr>
   `).join('');
@@ -2191,10 +2221,10 @@ window.printInvoice = async function(orderId) {
         </div>
         <div class="invoice-meta">
           <h2 style="color:#D4AF37;text-transform:uppercase;font-size:18px;margin-bottom:6px;">Invoice</h2>
-          <p><strong>Invoice ID:</strong> INV-${order.id.replace('#', '')}</p>
-          <p><strong>Order ID:</strong> ${order.id}</p>
-          <p><strong>Date:</strong> ${order.date}</p>
-          <p><strong>Status:</strong> <span style="color:#27AE60;font-weight:700;text-transform:uppercase;">${order.status}</span></p>
+          <p><strong>Invoice ID:</strong> INV-${escapeHtml(String(order.id || '').replace('#', ''))}</p>
+          <p><strong>Order ID:</strong> ${escapeHtml(order.id)}</p>
+          <p><strong>Date:</strong> ${escapeHtml(order.date)}</p>
+          <p><strong>Status:</strong> <span style="color:#27AE60;font-weight:700;text-transform:uppercase;">${escapeHtml(order.status)}</span></p>
         </div>
       </div>
       
@@ -2205,14 +2235,14 @@ window.printInvoice = async function(orderId) {
           42, 2nd Floor, Natwar Kurpa Complex,<br>
           Narayana Mudali Street, Sowcarpet, George Town,<br>
           Chennai, Tamil Nadu - 600001<br>
-          Email: accounts@vfsjewels.in | GSTIN: 33AAFVC8491A1ZX
+          Email: accounts@vfsjewels.store | GSTIN: 33AAFVC8491A1ZX
         </div>
         <div>
           <h4>Ship To:</h4>
-          <strong>${order.name}</strong><br>
-          Address: ${order.address}<br>
-          City: ${order.city} - ${order.pincode}<br>
-          Phone: +91 ${order.phone}
+          <strong>${escapeHtml(order.name)}</strong><br>
+          Address: ${escapeHtml(order.address)}<br>
+          City: ${escapeHtml(order.city)} - ${escapeHtml(order.pincode)}<br>
+          Phone: +91 ${escapeHtml(order.phone)}
         </div>
       </div>
       
@@ -3330,26 +3360,7 @@ $('#productForm').addEventListener('submit', async (e) => {
 });
 
 // ── Outbound SMS Dispatch Logs & Device Client triggers ──
-window.logSimulatedSMS = function(phone, msg) {
-  const logBody = $('#smsLogBody');
-  if (!logBody) return;
-  
-  // Remove placeholder if present
-  const placeholder = logBody.querySelector('.sms-log-placeholder');
-  if (placeholder) placeholder.remove();
-  
-  const time = new Date().toLocaleTimeString();
-  const logItem = document.createElement('div');
-  logItem.className = 'sms-log-item';
-  logItem.innerHTML = `<span class="time">[${time}]</span> Sent to <strong>${phone}</strong>: "${msg}"`;
-  
-  logBody.insertBefore(logItem, logBody.firstChild);
-  
-  // Limit to 5 logs
-  while (logBody.children.length > 5) {
-    logBody.lastChild.remove();
-  }
-};
+// (Uses unified escaped logSimulatedSMS definition below)
 
 window.sendSMSNotification = async function(orderId, stage) {
   const ordersList = await window.VFS_DB.getOrders();
@@ -3360,9 +3371,9 @@ window.sendSMSNotification = async function(orderId, stage) {
   if (stage === 'placed') {
     msg = `VFS Jewels: Thank you for your order! Order ID: ${order.id}. Total: ${fmt(order.total)}. Complete payment to process.`;
   } else if (stage === 'paid') {
-    msg = `VFS Jewels: Payment confirmed for Order ${order.id}. Your invoice is ready! Track at http://localhost:8283/index.html`;
+    msg = `VFS Jewels: Payment confirmed for Order ${order.id}. Your invoice is ready! Track at https://www.vfsjewels.store/`;
   } else if (stage === 'shipped') {
-    msg = `VFS Jewels: Order ${order.id} shipped via ${order.carrier}. Tracking ID: ${order.trackingId}. Track at http://localhost:8283/index.html`;
+    msg = `VFS Jewels: Order ${order.id} shipped via ${order.carrier}. Tracking ID: ${order.trackingId}. Track at https://www.vfsjewels.store/`;
   }
   
   // Clean phone
@@ -3763,9 +3774,10 @@ window.markOrderDelivered = async function(orderId) {
     
     // Trigger automated WhatsApp delivery notification to customer
     try {
+      const authHeaders = await getAdminAuthHeaders();
       fetch('/api/sync-courier-status', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           orderId: order.id,
           targetStatus: 'completed',
@@ -3823,9 +3835,7 @@ window.triggerClearCustomerDatabase = async function() {
   }
 };
 
-window.triggerResetDatabase = async function() {
-  await window.triggerClearCustomerDatabase();
-};
+// (Full database reset with typed confirmation is defined below)
 
 let _customerRealtimeSub = null;
 
@@ -4047,7 +4057,7 @@ async function loadCustomers() {
       searchInput.addEventListener('input', loadCustomers);
     }
   } catch(e) {
-    custBody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:20px;color:#e74c3c;">Error loading customers: ${e.message}</td></tr>`;
+    custBody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:20px;color:#e74c3c;">Error loading customers: ${escapeHtml(e.message)}</td></tr>`;
   }
 }
 window.loadCustomers = loadCustomers;
@@ -4461,15 +4471,15 @@ window.exportInvoicesZip = async function(daysVal) {
               42, 2nd Floor, Natwar Kurpa Complex,<br>
               Narayana Mudali Street, Sowcarpet, George Town,<br>
               Chennai, Tamil Nadu - 600001<br>
-              Email: accounts@vfsjewels.in | GSTIN: 33AAFVC8491A1ZX
+              Email: accounts@vfsjewels.store | GSTIN: 33AAFVC8491A1ZX
             </div>
             <div>
               <h4 style="margin: 0 0 6px 0; font-weight: 700; text-transform: uppercase; color: #555555;">Ship To:</h4>
-              <strong>${order.name}</strong><br>
-              Address: ${order.address}<br>
-              City: ${order.city} - ${order.pincode}<br>
-              Phone: +91 ${order.phone}
-              ${order.gstNumber ? `<br>GSTIN: ${order.gstNumber}` : ''}
+              <strong>${escapeHtml(order.name)}</strong><br>
+              Address: ${escapeHtml(order.address)}<br>
+              City: ${escapeHtml(order.city)} - ${escapeHtml(order.pincode)}<br>
+              Phone: +91 ${escapeHtml(order.phone)}
+              ${order.gstNumber ? `<br>GSTIN: ${escapeHtml(order.gstNumber)}` : ''}
             </div>
           </div>
           
@@ -4554,15 +4564,15 @@ async function loadBanners() {
               🔗 <span style="color:#fff;">${linkText}</span>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
-              <a href="${b.url}" target="_blank" style="color:#D4AF37; font-size:1.15rem; text-decoration:none;">View Full ↗</a>
-              <button class="btn-delete-banner" onclick="deleteBanner('${b.id}')" style="background:#e74c3c; color:#fff; border:none; border-radius:4px; padding:6px 14px; font-size:1.15rem; font-weight:700; cursor:pointer;">Delete 🗑️</button>
+              <a href="${safeHref(b.url)}" target="_blank" rel="noopener noreferrer" style="color:#D4AF37; font-size:1.15rem; text-decoration:none;">View Full ↗</a>
+              <button class="btn-delete-banner" onclick="deleteBanner('${escapeHtml(b.id)}')" style="background:#e74c3c; color:#fff; border:none; border-radius:4px; padding:6px 14px; font-size:1.15rem; font-weight:700; cursor:pointer;">Delete 🗑️</button>
             </div>
           </div>
         </div>`;
     }).join('');
   } catch (err) {
     console.error("Error loading banners:", err);
-    grid.innerHTML = `<p style="color:#e74c3c; font-size:1.3rem;">Failed to load banners: ${err.message}</p>`;
+    grid.innerHTML = `<p style="color:#e74c3c; font-size:1.3rem;">Failed to load banners: ${escapeHtml(err.message)}</p>`;
   }
 }
 window.loadBanners = loadBanners;
@@ -4612,14 +4622,14 @@ async function loadAdminReels() {
         <div style="border:1px solid #333; border-radius:8px; padding:14px; background:#12151e; display:flex; flex-direction:column; gap:10px;">
           ${embedHtml}
           <div style="font-size:1.15rem; color:#aaa; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-            <a href="${url}" target="_blank" style="color:#e1306c; text-decoration:none;">${url} ↗</a>
+            <a href="${safeHref(url)}" target="_blank" rel="noopener noreferrer" style="color:#e1306c; text-decoration:none;">${escapeHtml(url)} ↗</a>
           </div>
           <button onclick="deleteAdminReel(${idx})" style="background:#e74c3c; color:#fff; border:none; border-radius:4px; padding:8px 14px; font-size:1.2rem; font-weight:700; cursor:pointer; align-self:flex-end;">Delete Reel 🗑️</button>
         </div>`;
     }).join('');
   } catch (err) {
     console.error("Error loading reels:", err);
-    grid.innerHTML = `<p style="color:#e74c3c; font-size:1.3rem;">Failed to load reels: ${err.message}</p>`;
+    grid.innerHTML = `<p style="color:#e74c3c; font-size:1.3rem;">Failed to load reels: ${escapeHtml(err.message)}</p>`;
   }
 }
 window.loadAdminReels = loadAdminReels;
@@ -4699,28 +4709,32 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 window.triggerResetDatabase = async function() {
-  const c = confirm("⚠️ WARNING: Are you sure you want to reset ALL transactional database records? This will delete all orders, returns, reviews, customer wallets, birthdays, wholesale user database, and reset stock values to default. This action CANNOT be undone.");
-  if (!c) return;
+  const confirmation = prompt("⚠️ DANGER: This will permanently DELETE orders, returns, reviews, wallets, wholesale users, birthdays, stock, and banners.\n\nType RESET VFS to confirm:");
+  if (confirmation !== 'RESET VFS') {
+    adminToast("Database reset cancelled.");
+    return;
+  }
 
   adminToast("Starting database reset... 🔄");
 
   try {
-    // 1. Clear Firestore collections if connected
+    // 1. Clear Firestore collections in safe 400-doc batches (Firestore limit is 500)
     if (window.VFS_CLOUD_ACTIVE && window.db) {
       const collections = ['orders', 'returns', 'reviews', 'wallet_credits', 'wholesale_users', 'customer_birthdays', 'product_stock', 'banners'];
       for (const colName of collections) {
         const snap = await window.db.collection(colName).get();
-        const batch = window.db.batch();
-        snap.forEach(doc => {
-          batch.delete(doc.ref);
-        });
-        await batch.commit();
+        const docs = snap.docs;
+        for (let i = 0; i < docs.length; i += 400) {
+          const batch = window.db.batch();
+          docs.slice(i, i + 400).forEach(doc => batch.delete(doc.ref));
+          await batch.commit();
+        }
       }
       adminToast("Cloud database collections cleared successfully.");
     }
   } catch (err) {
     console.error("Error clearing cloud database:", err);
-    adminToast("Cloud database reset failed: " + err.message);
+    adminToast("Cloud database reset failed: " + err.message, "error");
   }
 
   // 2. Clear Local Storage keys
@@ -4805,7 +4819,7 @@ async function loadWhatsAppLogs() {
     filterAndRenderWaLogs();
   } catch (err) {
     console.error('Failed to load WhatsApp logs:', err);
-    container.innerHTML = `<div style="text-align:center; padding:40px; color:#e74c3c; font-size:1.3rem;">Error loading WhatsApp logs: ${err.message}</div>`;
+    container.innerHTML = `<div style="text-align:center; padding:40px; color:#e74c3c; font-size:1.3rem;">Error loading WhatsApp logs: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -4973,9 +4987,10 @@ document.addEventListener('DOMContentLoaded', () => {
       btnSendChat.style.opacity = '0.6';
 
       try {
+        const authHeaders = await getAdminAuthHeaders();
         const res = await fetch('/api/send-order-whatsapp?action=custom', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             phone: window._activeChatPhone,
             message: msg,
@@ -5005,7 +5020,8 @@ document.addEventListener('DOMContentLoaded', () => {
       btnSyncCourier.disabled = true;
       btnSyncCourier.textContent = 'Syncing...';
       try {
-        const res = await fetch('/api/sync-courier-status');
+        const authHeaders = await getAdminAuthHeaders();
+        const res = await fetch('/api/sync-courier-status', { method: 'POST', headers: authHeaders });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to sync courier statuses');
         

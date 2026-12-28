@@ -11,18 +11,6 @@
     "cloudName": "cwx4zame",
     "uploadPreset": "vfs_preset"
   },
-  "razorpay": {
-    "keyId": "YOUR_RAZORPAY_KEY_ID",
-    "keySecret": "YOUR_RAZORPAY_KEY_SECRET",
-    "webhookSecret": "YOUR_WEBHOOK_SECRET"
-  },
-  "telegram": {
-    "botToken": "8868419611:AAHDfN0KMVcyGqbiNu8qV8x-t0UkN0sUzzg",
-    "chatId": "5181139033"
-  },
-  "removeBg": {
-    "apiKey": "f1b1sd5rBBEz2xyJ9ubJBwB5"
-  },
   "storeStatus": {
     "paymentsPaused": true,
     "pauseTitle": "Orders & Payments Temporarily Paused",

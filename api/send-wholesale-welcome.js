@@ -1,178 +1,144 @@
 // ============================================================
 //  VFS Jewels — Wholesale Registration WhatsApp Welcome API
 //  Exposed at https://www.vfsjewels.store/api/send-wholesale-welcome
-//  Sends:
-//    1. Welcome message to new wholesale registrant
-//    2. Admin alert to VFS owner (+91 9025327860)
 // ============================================================
 
-const https = require('https');
+const {
+  setCors,
+  escapeHtml,
+  normalizePhone10,
+  normalizePhoneWa,
+  verifyRazorpaySignature,
+  fetchRazorpayPayment,
+  verifyFirebaseAdminToken,
+  getFirestoreDoc,
+  patchFirestoreDoc,
+  addFirestoreDoc,
+  sendWhatsAppMessage
+} = require('../lib/vfs-server');
+const { sendTelegramMessage } = require('./lib/telegram');
 
-const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
-const VERSION = 'v19.0';
-const ADMIN_PHONE = '919025327860'; // VFS Owner number
+const ADMIN_PHONE = process.env.ADMIN_WHATSAPP_PHONE || '919025327860';
+const DEFAULT_PORTAL_FEE_INR = 1000;
 
-function sendWhatsAppText(toPhone, message) {
-  return new Promise((resolve, reject) => {
-    const payload = JSON.stringify({
-      messaging_product: 'whatsapp',
-      to: toPhone,
-      type: 'text',
-      text: { body: message }
-    });
+async function saveWholesaleUser({ name, businessName, phone, address, email, isPaid, verifiedFee, razorpayPaymentId }) {
+  const cleanPhone = normalizePhone10(phone);
+  const now = Date.now();
 
-    const options = {
-      hostname: 'graph.facebook.com',
-      path: `/${VERSION}/${PHONE_NUMBER_ID}/messages`,
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${WHATSAPP_TOKEN}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(payload)
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      let body = '';
-      res.on('data', chunk => body += chunk);
-      res.on('end', () => {
-        try { resolve(JSON.parse(body)); } catch(e) { resolve({ raw: body }); }
-      });
-    });
-    req.on('error', reject);
-    req.write(payload);
-    req.end();
-  });
-}
-
-function saveWholesaleUserToFirestore(user) {
-  const cleanPhone = (user.phone || '').replace(/\D/g, '').slice(-10);
-  const isPaid = user.paymentStatus === 'paid';
-
-  const fields = {
-    name:          { stringValue: user.name || '' },
-    businessName:  { stringValue: user.businessName || '' },
-    phone:         { stringValue: cleanPhone },
-    address:       { stringValue: user.address || '' },
-    email:         { stringValue: user.email || '' },
-    registeredAt:  { integerValue: Date.now() },
-    unlocked:      { booleanValue: isPaid },
-    paymentStatus: { stringValue: isPaid ? 'paid' : 'pending' },
-    advancePaid:   { doubleValue: isPaid ? 1 : 0 },
-    type:          { stringValue: 'wholesale' }
+  const userFields = {
+    name,
+    businessName,
+    shopName: businessName,
+    phone: cleanPhone,
+    address,
+    email,
+    registeredAt: now,
+    updatedAt: now,
+    type: 'wholesale'
   };
 
-  if (user.razorpayPaymentId) {
-    fields.razorpayPaymentId = { stringValue: user.razorpayPaymentId };
+  // Only set privileged payment/unlock fields when server-verified!
+  if (isPaid) {
+    userFields.unlocked = true;
+    userFields.paymentStatus = 'paid';
+    userFields.advancePaid = verifiedFee;
+    userFields.paidAt = now;
+    userFields.unlockedAt = now;
+    if (razorpayPaymentId) userFields.razorpayPaymentId = razorpayPaymentId;
+  } else {
+    const existing = await getFirestoreDoc('wholesale_users', cleanPhone);
+    if (!existing) {
+      userFields.unlocked = false;
+      userFields.paymentStatus = 'pending';
+      userFields.advancePaid = 0;
+    }
   }
 
-  const data = JSON.stringify({ fields });
+  const maskKeys = Object.keys(userFields);
+  const docVariants = [cleanPhone, `phone_${cleanPhone}`, `91${cleanPhone}`];
+  await Promise.all(docVariants.map(docId => patchFirestoreDoc('wholesale_users', docId, userFields, maskKeys)));
 
-  // Save to wholesale_users (patching cleanPhone, phone_cleanPhone, 91cleanPhone)
-  const docVariants = [cleanPhone, 'phone_' + cleanPhone, '91' + cleanPhone];
-  const saveToWholesaleUsers = Promise.all(docVariants.map(docId => new Promise((resolve) => {
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/vfs-jewellery/databases/(default)/documents/wholesale_users/${docId}`,
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-    const req = https.request(options, () => resolve());
-    req.on('error', () => resolve());
-    req.write(data);
-    req.end();
-  })));
+  const logDocId = `REG_${cleanPhone}_${now}`;
+  await addFirestoreDoc('wholesale_registrations', { ...userFields, loggedAt: now }, logDocId);
 
-  // Also log to wholesale_registrations as an audit trail
-  const logData = JSON.stringify({ fields: { ...fields, loggedAt: { integerValue: Date.now() } } });
-  const saveLog = new Promise((resolve) => {
-    const logDocId = 'REG_' + cleanPhone + '_' + Date.now();
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/vfs-jewellery/databases/(default)/documents/wholesale_registrations?documentId=${logDocId}`,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(logData)
-      }
-    };
-    const req = https.request(options, () => resolve());
-    req.on('error', () => resolve());
-    req.write(logData);
-    req.end();
-  });
-
-  // Automatically credit paid unlock fee to customer's wallet in wallet_credits collection
-  const shortPhone = cleanPhone.slice(-10);
-  const creditAmount = isPaid ? (user.advancePaid || 1) : 0;
-  const walletData = JSON.stringify({
-    fields: {
-      balance: { doubleValue: creditAmount },
-      updatedAt: { integerValue: Date.now() },
-      phone: { stringValue: shortPhone }
+  // Idempotent wallet credit only for verified payments
+  if (isPaid && verifiedFee > 0) {
+    const walletDoc = await getFirestoreDoc('wallet_credits', cleanPhone);
+    const alreadyCredited = walletDoc && razorpayPaymentId && walletDoc.lastPaymentId === razorpayPaymentId;
+    if (!alreadyCredited) {
+      const nextBal = Number(walletDoc?.balance || 0) + verifiedFee;
+      await patchFirestoreDoc('wallet_credits', cleanPhone, {
+        phone: cleanPhone,
+        balance: nextBal,
+        lastPaymentId: razorpayPaymentId || '',
+        updatedAt: now
+      });
     }
-  });
-  const saveWalletCredit = isPaid ? new Promise((resolve) => {
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/vfs-jewellery/databases/(default)/documents/wallet_credits/${shortPhone}`,
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(walletData)
-      }
-    };
-    const req = https.request(options, () => resolve());
-    req.on('error', () => resolve());
-    req.write(walletData);
-    req.end();
-  }) : Promise.resolve();
-
-  return Promise.all([saveToWholesaleUsers, saveLog, saveWalletCredit]);
+  }
 }
 
 module.exports = async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  setCors(req, res, 'POST,OPTIONS');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
 
   try {
-    const { name, businessName, phone, address, email } = req.body || {};
-
-    if (!phone) {
-      return res.status(400).json({ error: 'Phone number is required' });
+    const body = req.body || {};
+    const cleanPhone = normalizePhone10(body.phone || '');
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ error: 'Valid 10-digit phone number is required' });
     }
 
-    let cleanPhone = phone.toString().replace(/\D/g, '').slice(-10);
+    const displayName = String(body.name || 'Valued Reseller').trim().slice(0, 100);
+    const displayBiz = String(body.businessName || body.shopName || 'Your Business').trim().slice(0, 120);
+    const safeAddress = String(body.address || '').trim().slice(0, 300);
+    const safeEmail = String(body.email || '').trim().slice(0, 120);
 
-    // ── 1. ALWAYS Save to Firestore first ──
-    try {
-      await saveWholesaleUserToFirestore(req.body || {});
-      console.log('✅ Server-side Firestore save completed for:', cleanPhone);
-    } catch(fsErr) {
-      console.error('Server-side Firestore save error:', fsErr);
+    // NEVER trust client-supplied paymentStatus / advancePaid!
+    // Mark as paid ONLY if verified via Razorpay signature + API, existing server record, or admin token.
+    let isPaid = false;
+    let verifiedFee = 0;
+    let paymentId = String(body.razorpayPaymentId || body.razorpay_payment_id || '').trim();
+    const orderId = String(body.razorpayOrderId || body.razorpay_order_id || '').trim();
+    const signature = String(body.razorpaySignature || body.razorpay_signature || '').trim();
+
+    const admin = await verifyFirebaseAdminToken(req);
+    if (admin && body.paymentStatus === 'paid') {
+      isPaid = true;
+      verifiedFee = Number(body.advancePaid) || DEFAULT_PORTAL_FEE_INR;
+    } else if (orderId && paymentId && signature) {
+      const sigCheck = await verifyRazorpaySignature(orderId, paymentId, signature);
+      if (sigCheck.ok) {
+        const payment = await fetchRazorpayPayment(paymentId);
+        if (payment && ['captured', 'authorized'].includes(payment.status)) {
+          verifiedFee = Math.round(Number(payment.amount || 0) / 100);
+          isPaid = verifiedFee >= 500;
+        }
+      }
+    } else {
+      const existing = await getFirestoreDoc('wholesale_users', cleanPhone);
+      if (existing && existing.paymentStatus === 'paid' && existing.unlocked === true) {
+        isPaid = true;
+        verifiedFee = Number(existing.advancePaid || DEFAULT_PORTAL_FEE_INR);
+        paymentId = paymentId || existing.razorpayPaymentId || '';
+      }
     }
 
-    if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) {
-      return res.status(200).json({ success: true, firestoreSynced: true, note: 'WhatsApp credentials not set' });
-    }
+    // Single save call (fixes previous double-save bug that overwrote paid users to pending!)
+    await saveWholesaleUser({
+      name: displayName,
+      businessName: displayBiz,
+      phone: cleanPhone,
+      address: safeAddress,
+      email: safeEmail,
+      isPaid,
+      verifiedFee,
+      razorpayPaymentId: paymentId
+    });
 
-    const displayName = name || 'Valued Reseller';
-    const displayBiz = businessName || 'Your Business';
-    const isPaid = (req.body.paymentStatus === 'paid');
-    const paymentId = req.body.razorpayPaymentId || '';
+    const waRecipient = normalizePhoneWa(cleanPhone);
 
-    // ── 1. Save to Firestore ──
-    await saveWholesaleUserToFirestore({ name, businessName, phone: cleanPhone, address, email });
-
-    // ── 2. Welcome / Confirmation message to registrant ──
     const welcomeMsg = isPaid ?
 `💼 *VFS JEWELS — WHOLESALE PORTAL ACTIVATED!* 💼
 ━━━━━━━━━━━━━━━━━━━━━━━
@@ -182,18 +148,17 @@ Your wholesale portal payment is *CONFIRMED* and your Business Club membership i
 
 ✅ *Business:* ${displayBiz}
 💳 *Payment ID:* ${paymentId || 'Verified'}
-📱 *Registered Phone:* +${cleanPhone}
+📱 *Registered Phone:* +91${cleanPhone}
 
 ━━━━━━━━━━━━━━━━━━━━━━━
 🏷️ *Your Wholesale Benefits (NOW UNLOCKED):*
 • Up to 40% off retail prices
 • Direct factory wholesale rates
 • Anti-Tarnish premium collection
-• COD available for bulk orders
 • Priority dispatch from Sowcarpet
 
 🛍️ Start shopping at wholesale prices now:
-👉 vfsjewels.store
+👉 https://www.vfsjewels.store/wholesale.html
 
 📞 *Dedicated Wholesale Support:*
 +91 98407 57363 (Mon–Sat, 9 AM–8 PM)
@@ -207,75 +172,62 @@ Welcome, *${displayName}*! 🎉
 
 Your Wholesale Business Club registration for *${displayBiz}* has been received successfully.
 
-✅ *Next Step:* Complete the ₹1 portal fee payment to unlock exclusive reseller prices.
+✅ *Next Step:* Complete the ₹${DEFAULT_PORTAL_FEE_INR.toLocaleString('en-IN')} portal advance payment to unlock exclusive reseller prices (100% credited to your wallet).
 
 ━━━━━━━━━━━━━━━━━━━━━━━
 🏪 *VFS Jewels Wholesale Benefits:*
 • Up to 40% off retail prices
 • Direct factory wholesale rates
 • Anti-Tarnish premium collection
-• COD available for bulk orders
 • Priority dispatch from Sowcarpet
 
 📞 *Dedicated Wholesale Support:*
 +91 98407 57363 (Mon–Sat, 9 AM–8 PM)
 
-🌐 vfsjewels.store
+🌐 https://www.vfsjewels.store
 
 Thank you for choosing VFS Jewels! 💎
 ━━━━━━━━━━━━━━━━━━━━━━━`;
 
-    // ── 3. Admin alert to VFS owner ──
     const adminMsg =
 `🔔 *${isPaid ? 'NEW WHOLESALE MEMBER PAID!' : 'NEW WHOLESALE REGISTRATION'}*
 ━━━━━━━━━━━━━━━━━━━━━━━
 👤 *Name:* ${displayName}
 🏪 *Business:* ${displayBiz}
-📱 *Phone:* +${cleanPhone}
-📧 *Email:* ${email || 'Not provided'}
-📍 *Address:* ${address || 'Not provided'}
-💳 *Payment:* ${isPaid ? 'PAID ✅ | ID: ' + paymentId : 'PENDING — Awaiting ₹1'}
+📱 *Phone:* +91${cleanPhone}
+📧 *Email:* ${safeEmail || 'Not provided'}
+📍 *Address:* ${safeAddress || 'Not provided'}
+💳 *Payment:* ${isPaid ? `PAID ✅ (₹${verifiedFee}) | ID: ${paymentId}` : `PENDING — Awaiting ₹${DEFAULT_PORTAL_FEE_INR.toLocaleString('en-IN')}`}
 🕐 *Time:* ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
 ━━━━━━━━━━━━━━━━━━━━━━━`;
 
     const [welcomeResult, adminResult] = await Promise.allSettled([
-      sendWhatsAppText(cleanPhone, welcomeMsg),
-      sendWhatsAppText(ADMIN_PHONE, adminMsg)
+      sendWhatsAppMessage(waRecipient, welcomeMsg),
+      sendWhatsAppMessage(ADMIN_PHONE, adminMsg)
     ]);
 
-    // Dispatch Instant Telegram Alert to VFS Admin
-    try {
-      const { sendTelegramMessage } = require('./lib/telegram');
-      const telegramText = `
-👑 <b>${isPaid ? 'NEW WHOLESALE MEMBER PAID! 💰' : 'NEW WHOLESALE REGISTRATION 📝'}</b>
+    const telegramText =
+`👑 <b>${isPaid ? 'NEW WHOLESALE MEMBER PAID! 💰' : 'NEW WHOLESALE REGISTRATION 📝'}</b>
 
-👤 <b>Name:</b> ${displayName}
-🏪 <b>Business:</b> ${displayBiz}
-📱 <b>Phone:</b> +${cleanPhone}
-📧 <b>Email:</b> ${email || 'Not provided'}
-📍 <b>Address:</b> ${address || 'Not provided'}
-💳 <b>Payment Status:</b> ${isPaid ? 'PAID ✅ | Txn: ' + (paymentId || 'Verified') : 'PENDING'}
-      `.trim();
+👤 <b>Name:</b> ${escapeHtml(displayName)}
+🏪 <b>Business:</b> ${escapeHtml(displayBiz)}
+📱 <b>Phone:</b> +91${escapeHtml(cleanPhone)}
+📧 <b>Email:</b> ${escapeHtml(safeEmail || 'Not provided')}
+📍 <b>Address:</b> ${escapeHtml(safeAddress || 'Not provided')}
+💳 <b>Payment Status:</b> ${isPaid ? `PAID ✅ (₹${verifiedFee}) | Txn: ${escapeHtml(paymentId || 'Verified')}` : 'PENDING'}`;
 
-      await sendTelegramMessage(telegramText, 'HTML');
-      console.log(`✈️ Telegram wholesale alert dispatched for ${displayName}`);
-    } catch(telegramErr) {
-      console.warn('⚠️ Telegram wholesale alert warning:', telegramErr.message || telegramErr);
-    }
-
-    const welcomeId = welcomeResult.value?.messages?.[0]?.id || null;
-    const adminId = adminResult.value?.messages?.[0]?.id || null;
+    await sendTelegramMessage(telegramText, 'HTML').catch(() => {});
 
     return res.status(200).json({
       success: true,
-      phone: '+' + cleanPhone,
-      welcomeMessageId: welcomeId,
-      adminAlertId: adminId,
-      message: `Welcome WhatsApp sent to +${cleanPhone} and admin alerted`
+      firestoreSynced: true,
+      isPaid,
+      phone: `+91${cleanPhone}`,
+      welcomeMessageId: welcomeResult.value?.messageId || null,
+      adminAlertId: adminResult.value?.messageId || null
     });
-
   } catch (err) {
-    console.error('Wholesale welcome WhatsApp error:', err);
-    return res.status(500).json({ error: 'Failed to send wholesale welcome', details: err.message });
+    console.error('Wholesale welcome error:', err.message);
+    return res.status(500).json({ error: 'Internal Server Error' });
   }
 };

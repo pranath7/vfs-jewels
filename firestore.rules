@@ -2,72 +2,572 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // ===============================================================
+    // IMPORTANT DEPLOYMENT & CONFIGURATION NOTES
+    // ===============================================================
+    // 1. ADMIN ACCESS: Update the verified admin email allowlist inside
+    //    isAdmin() below to include all store owner/admin email(s), OR
+    //    assign the Firebase Auth custom claim `{ admin: true }` via
+    //    the Firebase Admin SDK (preferred for production).
+    //
+    // 2. BACKEND SERVERLESS APIs (Vercel): Once these rules are deployed,
+    //    unauthenticated REST calls from api/*.js will be denied on
+    //    protected collections (orders, wholesale_users,
+    //    wholesale_registrations, wallet_credits, live_slot_bookings,
+    //    whatsapp_logs). Configure `FIREBASE_SERVICE_ACCOUNT_JSON` on
+    //    Vercel and authenticate backend Firestore calls with Firebase
+    //    Admin SDK / Google OAuth2 bearer tokens (which bypass rules).
+    //
+    // 3. NO SECRETS IN `settings`: The `settings` collection is publicly
+    //    readable for storefront configuration (categories, reels, slot
+    //    settings). Never store API keys, tokens, or secrets there.
+    // ===============================================================
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: products
+    // Document ID: {productId}
+    // Access: Public read; admin-only write.
+    //
+    // Collection: product_stock
+    // Document ID: {stockId}
+    // Access: Public read; admin-only write.
+    //
+    // Collection: banners
+    // Document ID: {bannerId}
+    // Access: Public read; admin-only write.
+    //
+    // Collection: settings
+    // Document ID: {settingId} (e.g., categories, instagram_reels, live_slot_settings)
+    // Access: Public read; admin-only write.
+    //
+    // Collection: reviews
+    // Document ID: {reviewId}
+    // Fields:
+    //   - id: string (optional, 1..100 chars)
+    //   - userId: string (required, 1..128 chars, == auth.uid on client create, immutable)
+    //   - name: string (required, 1..100 chars)
+    //   - rating: number (required, 1..5)
+    //   - text: string (required, 1..2000 chars)
+    //   - fileUrl: string (optional, '' or http(s) URL <= 1000 chars)
+    //   - fileType: string (optional, <= 100 chars)
+    //   - status: string (required, 'pending'|'approved'|'rejected'; client create == 'pending')
+    //   - date: string (optional, <= 50 chars)
+    //   - productId: string (optional, <= 100 chars)
+    //   - adminReply: string (optional, <= 1000 chars)
+    //   - createdAt / updatedAt: timestamp or positive int millis (optional)
+    //
+    // Collection: orders
+    // Document ID: {orderId} (clean ID without '#')
+    // Fields:
+    //   - id: string (required, 1..80 chars)
+    //   - phone: string (required, 7..20 chars, valid phone format)
+    //   - total: number (required, 0..100000000)
+    //   - status: string (required; client create in ['pending','awaiting_payment','unpaid'])
+    //   - uid / userId: string (1..128 chars) or null (optional; cannot spoof another user)
+    //   - name, email, address, city, state, pincode, carrier, gstNumber,
+    //     couponCode, trackingId, returnStatus, paymentMethod,
+    //     razorpayPaymentId, razorpayOrderId, notes, mode, orderType, date:
+    //     optional bounded strings
+    //   - subtotal, shipping, gstAmount, advanceAdjusted, couponDiscount,
+    //     waReferralDiscount, walletDiscount: optional numbers (0..100000000)
+    //   - items: optional list (<= 100 items, first item map <= 30 keys)
+    //   - createdAt / updatedAt: timestamp or positive int millis (optional)
+    //
+    // Collection: wholesale_users
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - uid / userId: string (optional, == auth.uid, immutable)
+    //   - name, businessName, shopName, phone, email, address, city, state,
+    //     pincode, gstNumber: optional bounded profile strings
+    //   - unlocked: bool (privileged; must be false/absent on owner create, immutable)
+    //   - paymentStatus: string (privileged; 'none'|'pending' on owner create; never 'paid')
+    //   - advancePaid: number (privileged; 0/absent on owner create, immutable)
+    //   - walletBalance: number (privileged; 0/absent on owner create, immutable)
+    //   - ordersCount: int (privileged; 0/absent on owner create, immutable)
+    //   - razorpayPaymentId / razorpayOrderId / notes: privileged (immutable for owner)
+    //   - registeredAt / updatedAt: timestamp or positive int millis (optional; registeredAt immutable)
+    //
+    // Collection: wholesale_registrations
+    // Document ID: {regId}
+    // Access: Admin-only read; no client write (backend service account writes audit logs).
+    //
+    // Collection: wallet_credits
+    // Document ID: {userId}
+    // Fields:
+    //   - balance: number (0..10000000)
+    //   - phone: string (optional, <= 20 chars)
+    //   - updatedAt: timestamp or positive int millis (optional)
+    // Access: Owner read-only; admin-only write.
+    //
+    // Collection: returns
+    // Document ID: {returnId}
+    // Fields:
+    //   - id: string (required, 1..80 chars)
+    //   - orderId: string (required, 1..80 chars)
+    //   - userId: string (required, 1..128 chars, == auth.uid on client create)
+    //   - phone: string (required, valid phone format)
+    //   - desc: string (required, 1..2000 chars)
+    //   - status: string (required; client create == 'pending')
+    //   - invoice / video: optional string (<= 2000 chars, URL preferred)
+    //   - date, adminNotes: optional bounded strings
+    //   - createdAt / updatedAt: timestamp or positive int millis (optional)
+    //
+    // Collection: customer_birthdays
+    // Document ID: {birthdayId}
+    // Fields:
+    //   - userId: string (required, 1..128 chars, == auth.uid, immutable)
+    //   - phone: string (required, valid phone format)
+    //   - birthday: string (required, 4..20 chars)
+    //   - registeredAt / updatedAt: timestamp or positive int millis (optional; registeredAt immutable)
+    //   - couponUsed: bool (optional; false/absent on create, immutable on owner update)
+    //
+    // Collection: live_slot_bookings
+    // Document ID: {bookingId}
+    // Access: Admin-only read/write (backend service account writes verified bookings).
+    //
+    // Collection: whatsapp_logs
+    // Document ID: {logId}
+    // Access: Admin-only read/write (backend service account writes logs).
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
     function isAuthenticated() {
       return request.auth != null;
     }
-    
+
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // 1. PRODUCTS, STOCK, BANNERS & SETTINGS (Public read, authenticated/admin write)
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.admin == true ||
+        (request.auth.token.email_verified == true && request.auth.token.email in [
+          'admin@vfsjewels.store'
+          // TODO: Add additional verified admin email(s) here or assign
+          // Firebase Auth custom claim `{ admin: true }` via Admin SDK.
+        ])
+      );
+    }
+
+    function isDocOwnerByUidOrUserId(data) {
+      return isAuthenticated() && (
+        ('userId' in data && data.userId == request.auth.uid) ||
+        ('uid' in data && data.uid == request.auth.uid)
+      );
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 2000 &&
+        url.matches("^https?://.*");
+    }
+
+    function isValidOptionalUrl(data, field, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         (data[field] == '' ||
+          (data[field].size() <= maxLen && data[field].matches("^https?://.*"))));
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidOptionalEmail(data, field) {
+      return !(field in data) ||
+        (data[field] is string &&
+         (data[field] == '' || isValidEmail(data[field])));
+    }
+
+    function isValidPhone(phone) {
+      return phone is string &&
+        phone.size() >= 7 &&
+        phone.size() <= 20 &&
+        phone.matches("^[+0-9][0-9\\s\\-]{6,19}$");
+    }
+
+    function isValidOptionalPhone(data, field) {
+      return !(field in data) ||
+        (data[field] is string &&
+         (data[field] == '' || isValidPhone(data[field])));
+    }
+
+    function isValidNonNegativeNumber(val, maxVal) {
+      return val is number && val >= 0 && val <= maxVal;
+    }
+
+    function isValidOptionalNonNegativeNumber(data, field, maxVal) {
+      return !(field in data) || isValidNonNegativeNumber(data[field], maxVal);
+    }
+
+    function isValidOptionalTimestampOrMillis(data, field) {
+      return !(field in data) ||
+        data[field] is timestamp ||
+        (data[field] is int && data[field] >= 0 && data[field] <= 9999999999999);
+    }
+
+    function isValidOptionalUidField(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string &&
+         data[field].size() >= 1 &&
+         data[field].size() <= 128);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidReview(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'userId', 'name', 'rating', 'text', 'fileUrl', 'fileType',
+          'status', 'date', 'productId', 'adminReply', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['userId', 'name', 'rating', 'text', 'status']) &&
+        isValidOptionalString(data, 'id', 1, 100) &&
+        isValidString(data.userId, 1, 128) &&
+        isValidString(data.name, 1, 100) &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        isValidString(data.text, 1, 2000) &&
+        isValidOptionalUrl(data, 'fileUrl', 1000) &&
+        isValidOptionalString(data, 'fileType', 0, 100) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isValidOptionalString(data, 'date', 0, 50) &&
+        isValidOptionalString(data, 'productId', 0, 100) &&
+        isValidOptionalString(data, 'adminReply', 0, 1000) &&
+        isValidOptionalTimestampOrMillis(data, 'createdAt') &&
+        isValidOptionalTimestampOrMillis(data, 'updatedAt');
+    }
+
+    function isValidOrder(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'date', 'createdAt', 'updatedAt', 'name', 'phone', 'email',
+          'uid', 'userId', 'address', 'city', 'state', 'pincode', 'carrier',
+          'items', 'subtotal', 'shipping', 'gstAmount', 'gstNumber',
+          'advanceAdjusted', 'couponCode', 'couponDiscount',
+          'waReferralDiscount', 'walletDiscount', 'total', 'status',
+          'returnStatus', 'trackingId', 'paymentMethod', 'razorpayPaymentId',
+          'razorpayOrderId', 'notes', 'mode', 'orderType'
+        ]) &&
+        hasRequiredFields(data, ['id', 'phone', 'total', 'status']) &&
+        isValidString(data.id, 1, 80) &&
+        isValidPhone(data.phone) &&
+        isValidNonNegativeNumber(data.total, 100000000) &&
+        data.status in [
+          'pending', 'awaiting_payment', 'unpaid', 'paid',
+          'processing', 'shipped', 'delivered', 'completed',
+          'cancelled', 'refunded'
+        ] &&
+        isValidOptionalString(data, 'date', 0, 50) &&
+        isValidOptionalString(data, 'name', 0, 120) &&
+        isValidOptionalEmail(data, 'email') &&
+        isValidOptionalUidField(data, 'uid') &&
+        isValidOptionalUidField(data, 'userId') &&
+        isValidOptionalString(data, 'address', 0, 500) &&
+        isValidOptionalString(data, 'city', 0, 100) &&
+        isValidOptionalString(data, 'state', 0, 100) &&
+        isValidOptionalString(data, 'pincode', 0, 20) &&
+        isValidOptionalString(data, 'carrier', 0, 100) &&
+        isValidOptionalString(data, 'gstNumber', 0, 30) &&
+        isValidOptionalString(data, 'couponCode', 0, 50) &&
+        isValidOptionalString(data, 'trackingId', 0, 120) &&
+        isValidOptionalString(data, 'returnStatus', 0, 50) &&
+        isValidOptionalString(data, 'paymentMethod', 0, 60) &&
+        isValidOptionalString(data, 'razorpayPaymentId', 0, 120) &&
+        isValidOptionalString(data, 'razorpayOrderId', 0, 120) &&
+        isValidOptionalString(data, 'notes', 0, 1000) &&
+        isValidOptionalString(data, 'mode', 0, 30) &&
+        isValidOptionalString(data, 'orderType', 0, 30) &&
+        isValidOptionalNonNegativeNumber(data, 'subtotal', 100000000) &&
+        isValidOptionalNonNegativeNumber(data, 'shipping', 100000000) &&
+        isValidOptionalNonNegativeNumber(data, 'gstAmount', 100000000) &&
+        isValidOptionalNonNegativeNumber(data, 'advanceAdjusted', 100000000) &&
+        isValidOptionalNonNegativeNumber(data, 'couponDiscount', 100000000) &&
+        isValidOptionalNonNegativeNumber(data, 'waReferralDiscount', 100000000) &&
+        isValidOptionalNonNegativeNumber(data, 'walletDiscount', 100000000) &&
+        (!('items' in data) || (
+          data.items is list &&
+          data.items.size() <= 100 &&
+          (data.items.size() == 0 || (data.items[0] is map && data.items[0].size() <= 30))
+        )) &&
+        isValidOptionalTimestampOrMillis(data, 'createdAt') &&
+        isValidOptionalTimestampOrMillis(data, 'updatedAt');
+    }
+
+    function orderOwnerFieldsSafeOnCreate(data) {
+      return isAuthenticated()
+        ? ((!('userId' in data) || data.userId == null || data.userId == request.auth.uid) &&
+           (!('uid' in data) || data.uid == null || data.uid == request.auth.uid))
+        : ((!('userId' in data) || data.userId == null) &&
+           (!('uid' in data) || data.uid == null));
+    }
+
+    function isValidWholesaleUser(data) {
+      return hasOnlyAllowedFields(data, [
+          'uid', 'userId', 'name', 'businessName', 'shopName', 'phone',
+          'email', 'address', 'city', 'state', 'pincode', 'gstNumber',
+          'unlocked', 'paymentStatus', 'advancePaid', 'walletBalance',
+          'ordersCount', 'registeredAt', 'updatedAt', 'razorpayPaymentId',
+          'razorpayOrderId', 'notes'
+        ]) &&
+        isValidOptionalString(data, 'uid', 1, 128) &&
+        isValidOptionalString(data, 'userId', 1, 128) &&
+        isValidOptionalString(data, 'name', 0, 120) &&
+        isValidOptionalString(data, 'businessName', 0, 200) &&
+        isValidOptionalString(data, 'shopName', 0, 200) &&
+        isValidOptionalPhone(data, 'phone') &&
+        isValidOptionalEmail(data, 'email') &&
+        isValidOptionalString(data, 'address', 0, 500) &&
+        isValidOptionalString(data, 'city', 0, 100) &&
+        isValidOptionalString(data, 'state', 0, 100) &&
+        isValidOptionalString(data, 'pincode', 0, 20) &&
+        isValidOptionalString(data, 'gstNumber', 0, 30) &&
+        (!('unlocked' in data) || data.unlocked is bool) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['none', 'pending', 'paid', 'rejected', 'expired']) &&
+        isValidOptionalNonNegativeNumber(data, 'advancePaid', 10000000) &&
+        isValidOptionalNonNegativeNumber(data, 'walletBalance', 10000000) &&
+        (!('ordersCount' in data) || (data.ordersCount is int && data.ordersCount >= 0 && data.ordersCount <= 1000000)) &&
+        isValidOptionalTimestampOrMillis(data, 'registeredAt') &&
+        isValidOptionalTimestampOrMillis(data, 'updatedAt') &&
+        isValidOptionalString(data, 'razorpayPaymentId', 0, 120) &&
+        isValidOptionalString(data, 'razorpayOrderId', 0, 120) &&
+        isValidOptionalString(data, 'notes', 0, 1000);
+    }
+
+    function isValidWalletCredit(data) {
+      return isValidOptionalNonNegativeNumber(data, 'balance', 10000000) &&
+        isValidOptionalPhone(data, 'phone') &&
+        isValidOptionalTimestampOrMillis(data, 'updatedAt');
+    }
+
+    function isValidReturn(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'orderId', 'userId', 'phone', 'invoice', 'video',
+          'desc', 'status', 'date', 'adminNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['id', 'orderId', 'userId', 'phone', 'desc', 'status']) &&
+        isValidString(data.id, 1, 80) &&
+        isValidString(data.orderId, 1, 80) &&
+        isValidString(data.userId, 1, 128) &&
+        isValidPhone(data.phone) &&
+        isValidOptionalString(data, 'invoice', 0, 2000) &&
+        isValidOptionalString(data, 'video', 0, 2000) &&
+        isValidString(data.desc, 1, 2000) &&
+        data.status in ['pending', 'approved', 'rejected', 'processing', 'refunded', 'completed'] &&
+        isValidOptionalString(data, 'date', 0, 50) &&
+        isValidOptionalString(data, 'adminNotes', 0, 1000) &&
+        isValidOptionalTimestampOrMillis(data, 'createdAt') &&
+        isValidOptionalTimestampOrMillis(data, 'updatedAt');
+    }
+
+    function isValidBirthday(data) {
+      return hasOnlyAllowedFields(data, [
+          'userId', 'phone', 'birthday', 'registeredAt', 'updatedAt', 'couponUsed'
+        ]) &&
+        hasRequiredFields(data, ['userId', 'phone', 'birthday']) &&
+        isValidString(data.userId, 1, 128) &&
+        isValidPhone(data.phone) &&
+        isValidString(data.birthday, 4, 20) &&
+        isValidOptionalTimestampOrMillis(data, 'registeredAt') &&
+        isValidOptionalTimestampOrMillis(data, 'updatedAt') &&
+        (!('couponUsed' in data) || data.couponUsed is bool);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. PRODUCTS (Public storefront read, admin-only write)
     match /products/{productId} {
       allow read: if true;
-      allow write: if isAuthenticated();
+      allow write: if isAdmin();
     }
-    
+
+    // 2. PRODUCT STOCK (Public storefront read, admin-only write)
     match /product_stock/{stockId} {
       allow read: if true;
-      allow write: if isAuthenticated();
+      allow write: if isAdmin();
     }
 
+    // 3. BANNERS (Public storefront read, admin-only write)
     match /banners/{bannerId} {
       allow read: if true;
-      allow write: if isAuthenticated();
+      allow write: if isAdmin();
     }
 
+    // 4. SETTINGS (Public storefront read, admin-only write — never store secrets here)
     match /settings/{settingId} {
       allow read: if true;
-      allow write: if isAuthenticated();
+      allow write: if isAdmin();
     }
 
-    // 2. ORDERS (Strict user-level privacy: users only read their own orders)
-    match /orders/{orderId} {
-      allow create: if true; // Public checkout placement
-      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
-      allow update, delete: if isAuthenticated();
-    }
-
-    // 3. WHOLESALE USERS (Users can ONLY read & write their own reseller profile row)
-    match /wholesale_users/{userId} {
-      allow read, write: if isOwner(userId);
-    }
-
-    // 4. WALLET CREDITS (Users can ONLY read & write their own store credit balance)
-    match /wallet_credits/{userId} {
-      allow read, write: if isOwner(userId);
-    }
-
-    // 5. RETURNS (Users can ONLY read & write their own return claims)
-    match /returns/{returnId} {
-      allow read, write: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid);
-    }
-
-    // 6. REVIEWS (Public read, authenticated create/update)
+    // 5. REVIEWS (Public read; authenticated create with moderation status 'pending'; admin update/delete)
     match /reviews/{reviewId} {
       allow read: if true;
-      allow write: if isAuthenticated();
+      allow create: if (
+        isAuthenticated() &&
+        isValidReview(request.resource.data) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'pending'
+      ) || isAdmin();
+      allow update, delete: if isAdmin();
     }
 
-    // 7. CUSTOMER BIRTHDAYS (Isolated to matching user account)
+    // 6. ORDERS
+    //    - Public checkout create allowed with strict schema/size checks.
+    //      Client creates MUST use status in ['pending', 'awaiting_payment', 'unpaid']
+    //      (NEVER 'paid' directly).
+    //      NOTE: Razorpay online & wallet-paid orders currently attempt client-side
+    //      status='paid' writes after /api/verify-razorpay-payment; migrate finalization
+    //      to a verified Vercel serverless endpoint using FIREBASE_SERVICE_ACCOUNT_JSON.
+    //    - Read: admin OR order owner (auth.uid matches userId or uid).
+    //    - Update/Delete: admin-only (backend service account bypasses rules).
+    match /orders/{orderId} {
+      allow read: if isAdmin() || isDocOwnerByUidOrUserId(resource.data);
+      allow create: if (
+        isValidOrder(request.resource.data) &&
+        orderOwnerFieldsSafeOnCreate(request.resource.data) &&
+        request.resource.data.status in ['pending', 'awaiting_payment', 'unpaid'] &&
+        (!('razorpayPaymentId' in request.resource.data) || request.resource.data.razorpayPaymentId == '') &&
+        (!('returnStatus' in request.resource.data) || request.resource.data.returnStatus == '')
+      ) || isAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    // 7. WHOLESALE USERS
+    //    - Owner can read their own profile; admin can read/write all.
+    //    - Owner create/update restricted to profile fields only; self-escalation of
+    //      unlocked, paymentStatus='paid', advancePaid, walletBalance, ordersCount,
+    //      or payment IDs is strictly blocked.
+    match /wholesale_users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAdmin() || (
+        isOwner(userId) &&
+        isValidWholesaleUser(request.resource.data) &&
+        uidUnchanged() &&
+        (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid) &&
+        (!('unlocked' in request.resource.data) || request.resource.data.unlocked == false) &&
+        (!('paymentStatus' in request.resource.data) || request.resource.data.paymentStatus in ['none', 'pending']) &&
+        (!('advancePaid' in request.resource.data) || request.resource.data.advancePaid == 0) &&
+        (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0) &&
+        (!('ordersCount' in request.resource.data) || request.resource.data.ordersCount == 0) &&
+        (!('razorpayPaymentId' in request.resource.data) || request.resource.data.razorpayPaymentId == '') &&
+        (!('razorpayOrderId' in request.resource.data) || request.resource.data.razorpayOrderId == '')
+      );
+      allow update: if isAdmin() || (
+        isOwner(userId) &&
+        isValidWholesaleUser(request.resource.data) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged([
+          'uid', 'userId', 'unlocked', 'advancePaid', 'walletBalance',
+          'ordersCount', 'registeredAt', 'razorpayPaymentId', 'razorpayOrderId', 'notes'
+        ]) &&
+        (
+          request.resource.data.get('paymentStatus', 'none') == resource.data.get('paymentStatus', 'none') ||
+          (resource.data.get('paymentStatus', 'none') in ['none', 'pending'] &&
+           request.resource.data.get('paymentStatus', 'none') == 'pending')
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    // 8. WHOLESALE REGISTRATIONS (Admin-only read; no client write — backend service account writes audit logs)
+    match /wholesale_registrations/{regId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // 9. WALLET CREDITS (Owner read-only; admin-only write — users can NEVER modify wallet balance)
+    match /wallet_credits/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create, update: if isAdmin() && isValidWalletCredit(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // 10. RETURNS (Owner read/create with schema validation; admin-only update/delete)
+    match /returns/{returnId} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if (
+        isAuthenticated() &&
+        isValidReturn(request.resource.data) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'pending'
+      ) || isAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    // 11. CUSTOMER BIRTHDAYS (Owner read/create/update/delete with schema validation; admin read)
     match /customer_birthdays/{birthdayId} {
-      allow read, write: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid);
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isValidBirthday(request.resource.data) &&
+        request.resource.data.userId == request.auth.uid &&
+        (!('couponUsed' in request.resource.data) || request.resource.data.couponUsed == false);
+      allow update: if isAuthenticated() &&
+        isValidBirthday(request.resource.data) &&
+        resource.data.userId == request.auth.uid &&
+        areImmutableFieldsUnchanged(['userId', 'registeredAt', 'couponUsed']);
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
     }
 
-    // 8. WHATSAPP LOGS (Backend Vercel Serverless API and Admin access)
+    // 12. LIVE SLOT BOOKINGS (Admin-only read/write; backend service account writes verified bookings)
+    match /live_slot_bookings/{bookingId} {
+      allow read, write: if isAdmin();
+    }
+
+    // 13. WHATSAPP LOGS (Admin-only read/write; backend service account writes logs)
     match /whatsapp_logs/{logId} {
-      allow read, write: if true;
+      allow read, write: if isAdmin();
+    }
+
+    // 14. DEFAULT DENY CATCH-ALL
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

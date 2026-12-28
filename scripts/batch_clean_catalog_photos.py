@@ -2,7 +2,7 @@ import os
 import requests
 import json
 
-REMOVE_BG_API_KEY = "f1b1sd5rBBEz2xyJ9ubJBwB5"
+REMOVE_BG_API_KEY = os.environ.get("REMOVE_BG_API_KEY", "")
 
 def remove_background_and_text(input_file_or_url, output_path):
     url = "https://api.remove.bg/v1.0/removebg"

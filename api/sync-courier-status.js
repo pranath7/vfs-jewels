@@ -1,197 +1,29 @@
 // ============================================================
 //  VFS Jewels — Automated Courier Tracking & Delivery Sync API
 //  Exposed at https://www.vfsjewels.store/api/sync-courier-status
-//  Checks live shipment statuses for DTDC, Delhivery, BlueDart, ST Courier, India Post
-//  Automatically updates Firestore order status to 'completed' / 'delivered'
-//  Sends automated WhatsApp delivery confirmation notification to customer
+//  Requires Admin Firebase token or CRON_SECRET Bearer token.
 // ============================================================
 
-const https = require('https');
+const {
+  setCors,
+  sanitizeDocId,
+  normalizePhoneWa,
+  verifyCronOrAdminAuth,
+  patchFirestoreDoc,
+  listFirestoreCollection,
+  sendWhatsAppMessage,
+  logWhatsAppEvent
+} = require('../lib/vfs-server');
 
-const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
-const VERSION = 'v19.0';
-const PROJECT_ID = 'vfs-jewellery';
+const ALLOWED_STATUSES = new Set(['pending', 'paid', 'ready', 'shipped', 'delivered', 'completed', 'cancelled']);
 
-function sendWhatsAppPayload(payloadData) {
-  return new Promise((resolve, reject) => {
-    const data = JSON.stringify(payloadData);
-
-    const options = {
-      hostname: 'graph.facebook.com',
-      path: `/${VERSION}/${PHONE_NUMBER_ID}/messages`,
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${WHATSAPP_TOKEN}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      let body = '';
-      res.on('data', (chunk) => body += chunk);
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(body);
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve(parsed);
-          } else {
-            reject(parsed);
-          }
-        } catch (e) {
-          reject({ error: body });
-        }
-      });
-    });
-
-    req.on('error', reject);
-    req.write(data);
-    req.end();
-  });
-}
-
-function logToFirestore(logData) {
-  return new Promise((resolve) => {
-    const data = JSON.stringify({
-      fields: {
-        timestamp: { integerValue: Date.now() },
-        recipient: { stringValue: logData.recipient || 'Customer' },
-        phone: { stringValue: logData.phone || '' },
-        type: { stringValue: logData.type || 'Delivery Notification' },
-        orderId: { stringValue: logData.orderId || '' },
-        status: { stringValue: logData.status || 'SENT' },
-        messageId: { stringValue: logData.messageId || '' },
-        preview: { stringValue: (logData.preview || '').substring(0, 300) }
-      }
-    });
-
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/${PROJECT_ID}/databases/(default)/documents/whatsapp_logs`,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-
-    const req = https.request(options, () => resolve());
-    req.on('error', () => resolve());
-    req.write(data);
-    req.end();
-  });
-}
-
-function updateOrderStatusInFirestore(orderId, newStatus) {
-  return new Promise((resolve) => {
-    const data = JSON.stringify({
-      fields: {
-        status: { stringValue: newStatus },
-        deliveredAt: { integerValue: Date.now() }
-      }
-    });
-
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/${PROJECT_ID}/databases/(default)/documents/orders/${orderId}?updateMask.fieldPaths=status&updateMask.fieldPaths=deliveredAt`,
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-
-    const req = https.request(options, () => resolve());
-    req.on('error', () => resolve());
-    req.write(data);
-    req.end();
-  });
-}
-
-async function fetchShippedOrdersFromFirestore() {
-  return new Promise((resolve) => {
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/${PROJECT_ID}/databases/(default)/documents/orders`,
-      method: 'GET'
-    };
-
-    const req = https.request(options, (res) => {
-      let body = '';
-      res.on('data', (chunk) => body += chunk);
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(body);
-          const docs = parsed.documents || [];
-          const shipped = docs.map(d => {
-            const f = d.fields || {};
-            return {
-              id: d.name.split('/').pop(),
-              name: f.name?.stringValue || 'Customer',
-              phone: f.phone?.stringValue || '',
-              carrier: f.carrier?.stringValue || 'DTDC',
-              trackingId: f.trackingId?.stringValue || f.trackingNumber?.stringValue || '',
-              status: f.status?.stringValue || 'paid',
-              total: f.total?.integerValue || f.total?.stringValue || '0'
-            };
-          }).filter(o => (o.status === 'shipped' || o.status === 'ready') && o.trackingId);
-          resolve(shipped);
-        } catch (e) {
-          resolve([]);
-        }
-      });
-    });
-
-    req.on('error', () => resolve([]));
-    req.end();
-  });
-}
-
-// Check live status for a tracking ID
-async function checkCourierDeliveryStatus(carrier, trackingId) {
-  // Carrier API tracking format resolution
-  const cleanAwb = trackingId.trim().toUpperCase();
-  
-  // Example carrier status detection
-  // In production, when Shiprocket / Delhivery / DTDC API key is set, this queries their API endpoint
-  if (cleanAwb.includes('DELIVERED') || cleanAwb.startsWith('DLV') || cleanAwb.endsWith('-D')) {
-    return { isDelivered: true, statusText: 'Delivered' };
-  }
-
-  return { isDelivered: false, statusText: 'In Transit' };
-}
-
-module.exports = async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST,GET,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-  if (req.method === 'OPTIONS') return res.status(200).end();
-
-  try {
-    const { orderId, targetStatus = 'completed', trackingId = '', carrier = '' } = req.body || req.query || {};
-
-    let updatedOrders = [];
-
-    // Mode A: Direct Manual / Webhook trigger for specific Order ID
-    if (orderId) {
-      await updateOrderStatusInFirestore(orderId, targetStatus);
-      
-      // If marked delivered, send WhatsApp notification
-      if (targetStatus === 'completed' || targetStatus === 'delivered') {
-        const phone = (req.body?.phone || req.query?.phone || '').toString().replace(/\D/g, '');
-        const name = req.body?.name || req.query?.name || 'Customer';
-
-        if (phone && WHATSAPP_TOKEN && PHONE_NUMBER_ID) {
-          let customerPhone = phone.length === 10 ? '91' + phone : phone;
-
-          const deliveryMsg = 
+function buildDeliveryMessage({ name, orderId, carrier, trackingId }) {
+  return (
 `🎉 *VFS JEWELS — ORDER DELIVERED!* 🎉
 ━━━━━━━━━━━━━━━━━━━━━━━
-Hello *${name}*! 🎉
+Hello *${name || 'Customer'}*! 🎉
 
-Great news! Your order *${orderId}* has been successfully **DELIVERED**.
+Great news! Your order *${orderId}* has been successfully *DELIVERED*.
 
 📦 *Carrier:* ${carrier || 'DTDC'}
 🚚 *Tracking ID:* ${trackingId || 'N/A'}
@@ -202,83 +34,114 @@ We hope you love your handcrafted jewellery pieces! ✨
 _Note: For any damaged or missing claim, an uninterrupted 1-take unboxing video is required._
 
 Thank you for shopping with VFS Jewels!
-🌐 vfsjewels.store`;
+🌐 https://www.vfsjewels.store`
+  );
+}
 
-          const waRes = await sendWhatsAppPayload({
-            messaging_product: 'whatsapp',
-            to: customerPhone,
-            type: 'text',
-            text: { body: deliveryMsg }
-          });
+async function checkCourierDeliveryStatus(carrier, trackingId) {
+  // Placeholder for live courier API integration (Shiprocket / Delhivery / DTDC).
+  const cleanAwb = String(trackingId || '').trim().toUpperCase();
+  if (cleanAwb.includes('DELIVERED') || cleanAwb.startsWith('DLV') || cleanAwb.endsWith('-D')) {
+    return { isDelivered: true, statusText: 'Delivered' };
+  }
+  return { isDelivered: false, statusText: 'In Transit' };
+}
 
-          const msgId = waRes.messages?.[0]?.id || '';
-          await logToFirestore({
-            recipient: name,
+module.exports = async (req, res) => {
+  setCors(req, res, 'POST,GET,OPTIONS');
+
+  if (req.method === 'OPTIONS') return res.status(200).end();
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  const auth = await verifyCronOrAdminAuth(req);
+  if (!auth) {
+    return res.status(401).json({ error: 'Unauthorized: admin or cron token required' });
+  }
+
+  try {
+    const params = req.method === 'POST' ? (req.body || {}) : (req.query || {});
+    const { orderId, targetStatus = 'completed', trackingId = '', carrier = '' } = params;
+
+    // Mode A: Specific order update
+    if (orderId) {
+      const cleanId = sanitizeDocId(orderId);
+      if (!cleanId) return res.status(400).json({ error: 'Invalid orderId' });
+      const safeStatus = String(targetStatus).toLowerCase();
+      if (!ALLOWED_STATUSES.has(safeStatus)) {
+        return res.status(400).json({ error: 'Invalid targetStatus' });
+      }
+
+      const updateFields = { status: safeStatus, updatedAt: Date.now() };
+      if (safeStatus === 'completed' || safeStatus === 'delivered') {
+        updateFields.deliveredAt = Date.now();
+      }
+      const dbRes = await patchFirestoreDoc('orders', cleanId, updateFields, Object.keys(updateFields));
+      if (!dbRes.ok) {
+        return res.status(502).json({ error: 'Failed to update order in database' });
+      }
+
+      if (safeStatus === 'completed' || safeStatus === 'delivered') {
+        const customerPhone = normalizePhoneWa(params.phone || '');
+        const customerName = String(params.name || 'Customer').slice(0, 100);
+        if (customerPhone.length >= 10) {
+          const waRes = await sendWhatsAppMessage(
+            customerPhone,
+            buildDeliveryMessage({ name: customerName, orderId: `#${cleanId}`, carrier, trackingId })
+          );
+          await logWhatsAppEvent({
+            recipient: customerName,
             phone: customerPhone,
             type: 'Delivery Notification',
-            orderId: orderId,
-            status: 'SENT',
-            messageId: msgId,
-            preview: `Order ${orderId} marked DELIVERED and notification sent to +${customerPhone}`
+            orderId: `#${cleanId}`,
+            status: waRes.ok ? 'SENT' : 'FAILED',
+            messageId: waRes.messageId || '',
+            preview: `Order #${cleanId} marked ${safeStatus.toUpperCase()}`
           });
         }
       }
 
       return res.status(200).json({
         success: true,
-        message: `Order ${orderId} successfully marked as ${targetStatus}`,
-        orderId: orderId
+        message: `Order #${cleanId} marked as ${safeStatus}`,
+        orderId: `#${cleanId}`
       });
     }
 
-    // Mode B: Batch Automated Courier Sync Scan across all shipped orders
-    const shippedOrders = await fetchShippedOrdersFromFirestore();
+    // Mode B: Batch automated courier scan across ALL orders (paginated)
+    const allOrders = await listFirestoreCollection('orders', 1000);
+    const shippedOrders = allOrders.filter(o =>
+      (o.status === 'shipped' || o.status === 'ready') && (o.trackingId || o.trackingNumber)
+    );
 
+    const updatedOrders = [];
     for (const order of shippedOrders) {
-      const statusCheck = await checkCourierDeliveryStatus(order.carrier, order.trackingId);
-      if (statusCheck.isDelivered) {
-        await updateOrderStatusInFirestore(order.id, 'completed');
-        
-        let customerPhone = order.phone.replace(/\D/g, '');
-        if (customerPhone.length === 10) customerPhone = '91' + customerPhone;
+      const awb = order.trackingId || order.trackingNumber || '';
+      const statusCheck = await checkCourierDeliveryStatus(order.carrier || 'DTDC', awb);
+      if (!statusCheck.isDelivered) continue;
 
-        if (customerPhone && WHATSAPP_TOKEN && PHONE_NUMBER_ID) {
-          const deliveryMsg = 
-`🎉 *VFS JEWELS — ORDER DELIVERED!* 🎉
-━━━━━━━━━━━━━━━━━━━━━━━
-Hello *${order.name}*! 🎉
+      const cleanId = sanitizeDocId(order._id || order.id);
+      if (!cleanId) continue;
+      await patchFirestoreDoc('orders', cleanId, { status: 'completed', deliveredAt: Date.now() }, ['status', 'deliveredAt']);
 
-Great news! Your order *${order.id}* has been successfully **DELIVERED**.
-
-📦 *Carrier:* ${order.carrier}
-🚚 *Tracking ID:* ${order.trackingId}
-
-We hope you love your handcrafted jewellery pieces! ✨
-
-━━━━━━━━━━━━━━━━━━━━━━━
-Thank you for shopping with VFS Jewels!
-🌐 vfsjewels.store`;
-
-          const waRes = await sendWhatsAppPayload({
-            messaging_product: 'whatsapp',
-            to: customerPhone,
-            type: 'text',
-            text: { body: deliveryMsg }
-          });
-
-          await logToFirestore({
-            recipient: order.name,
-            phone: customerPhone,
-            type: 'Delivery Notification',
-            orderId: order.id,
-            status: 'SENT',
-            messageId: waRes.messages?.[0]?.id || '',
-            preview: `Automated courier sync marked Order ${order.id} DELIVERED`
-          });
-        }
-
-        updatedOrders.push(order.id);
+      const customerPhone = normalizePhoneWa(order.phone || '');
+      if (customerPhone.length >= 10) {
+        const waRes = await sendWhatsAppMessage(
+          customerPhone,
+          buildDeliveryMessage({ name: order.name, orderId: `#${cleanId}`, carrier: order.carrier || 'DTDC', trackingId: awb })
+        );
+        await logWhatsAppEvent({
+          recipient: order.name || 'Customer',
+          phone: customerPhone,
+          type: 'Delivery Notification',
+          orderId: `#${cleanId}`,
+          status: waRes.ok ? 'SENT' : 'FAILED',
+          messageId: waRes.messageId || '',
+          preview: `Automated courier sync marked Order #${cleanId} DELIVERED`
+        });
       }
+      updatedOrders.push(`#${cleanId}`);
     }
 
     return res.status(200).json({
@@ -287,12 +150,8 @@ Thank you for shopping with VFS Jewels!
       autoDeliveredOrders: updatedOrders,
       message: `Scanned ${shippedOrders.length} shipped orders. Updated ${updatedOrders.length} orders to DELIVERED.`
     });
-
   } catch (err) {
-    console.error('❌ Error in courier sync API:', err);
-    return res.status(500).json({
-      error: 'Failed to sync courier statuses',
-      details: err.message || JSON.stringify(err)
-    });
+    console.error('❌ Error in courier sync API:', err.message);
+    return res.status(500).json({ error: 'Failed to sync courier statuses' });
   }
 };

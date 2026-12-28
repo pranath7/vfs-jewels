@@ -1,7 +1,7 @@
 import os
 import requests
 
-API_KEY = 'f1b1sd5rBBEz2xyJ9ubJBwB5'
+API_KEY = os.environ.get("REMOVE_BG_API_KEY", "")
 
 def clean_image_with_remove_bg(image_url_or_path, output_filename):
     url = "https://api.remove.bg/v1.0/removebg"

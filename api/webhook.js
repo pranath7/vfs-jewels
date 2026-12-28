@@ -1,224 +1,142 @@
-const https = require('https');
+// ============================================================
+//  VFS Jewels — Meta WhatsApp Cloud Webhook
+//  Exposed at https://www.vfsjewels.store/api/webhook
+// ============================================================
+
+const crypto = require('crypto');
+const {
+  escapeHtml,
+  timingSafeEqualStr,
+  sanitizeDocId,
+  normalizePhone10,
+  buildSignedDocUrls,
+  getFirestoreDoc,
+  sendWhatsAppMessage
+} = require('../lib/vfs-server');
 const { sendTelegramMessage } = require('./lib/telegram');
-
-const REGISTERED_PHONE_ID = '1306137785911069';
-const WHATSAPP_TOKEN = process.env.WHATSAPP_API_TOKEN || process.env.WHATSAPP_TOKEN || '';
-
-// Guard against old test sandbox ID (641979435655452) in Vercel env
-let resolvedPhoneId = REGISTERED_PHONE_ID;
-if (process.env.WHATSAPP_PHONE_ID && process.env.WHATSAPP_PHONE_ID !== '641979435655452') {
-  resolvedPhoneId = process.env.WHATSAPP_PHONE_ID;
-} else if (process.env.PHONE_NUMBER_ID && process.env.PHONE_NUMBER_ID !== '641979435655452') {
-  resolvedPhoneId = process.env.PHONE_NUMBER_ID;
-}
-const PHONE_NUMBER_ID = resolvedPhoneId;
-
-function fetchOrderFromFirestore(orderId) {
-  const cleanId = String(orderId).replace('#', '').trim();
-  return new Promise((resolve) => {
-    const options = {
-      hostname: 'firestore.googleapis.com',
-      path: `/v1/projects/vfs-jewellery/databases/(default)/documents/orders/${encodeURIComponent(cleanId)}`,
-      method: 'GET'
-    };
-    const req = https.get(options, (res) => {
-      let body = '';
-      res.on('data', chunk => body += chunk);
-      res.on('end', () => {
-        try {
-          const doc = JSON.parse(body);
-          if (doc && doc.fields) {
-            const order = {};
-            for (let k in doc.fields) {
-              const f = doc.fields[k];
-              if (f.stringValue !== undefined) order[k] = f.stringValue;
-              else if (f.doubleValue !== undefined) order[k] = f.doubleValue;
-              else if (f.integerValue !== undefined) order[k] = Number(f.integerValue);
-              else if (f.arrayValue && f.arrayValue.values) {
-                order[k] = f.arrayValue.values.map(v => {
-                  const itemMap = {};
-                  if (v.mapValue && v.mapValue.fields) {
-                    for (let ik in v.mapValue.fields) {
-                      const tf = v.mapValue.fields[ik];
-                      if (tf.stringValue !== undefined) itemMap[ik] = tf.stringValue;
-                      else if (tf.doubleValue !== undefined) itemMap[ik] = tf.doubleValue;
-                      else if (tf.integerValue !== undefined) itemMap[ik] = Number(tf.integerValue);
-                    }
-                  }
-                  return itemMap;
-                });
-              }
-            }
-            return resolve(order);
-          }
-          resolve(null);
-        } catch(e) { resolve(null); }
-      });
-    });
-    req.on('error', () => resolve(null));
-  });
-}
-
-function sendWhatsAppReply(toPhone, messageBody) {
-  if (!WHATSAPP_TOKEN) {
-    console.warn('⚠️ sendWhatsAppReply aborted: Missing WHATSAPP_TOKEN');
-    return Promise.resolve({ ok: false, error: 'Missing WHATSAPP_TOKEN environment variable' });
-  }
-
-  // Meta Cloud API strictly requires digits only (no '+', '-', or spaces)
-  const cleanPhone = String(toPhone).replace(/[^0-9]/g, '');
-
-  const data = JSON.stringify({
-    messaging_product: "whatsapp",
-    to: cleanPhone,
-    type: "text",
-    text: { body: messageBody }
-  });
-
-  return new Promise((resolve) => {
-    const options = {
-      hostname: 'graph.facebook.com',
-      path: `/v19.0/${PHONE_NUMBER_ID}/messages`,
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${WHATSAPP_TOKEN}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-    const req = https.request(options, (res) => {
-      let body = '';
-      res.on('data', chunk => body += chunk);
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(body);
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve({ ok: true, data: parsed });
-          } else {
-            console.warn(`⚠️ Meta API responded with status ${res.statusCode}:`, body);
-            resolve({ ok: false, status: res.statusCode, error: body, parsed });
-          }
-        } catch(e) {
-          resolve({ ok: false, status: res.statusCode, error: body });
-        }
-      });
-    });
-    req.on('error', (err) => {
-      console.error('❌ Network error sending WhatsApp reply:', err);
-      resolve({ ok: false, error: err.message });
-    });
-    req.write(data);
-    req.end();
-  });
-}
 
 function extractOrderId(text) {
   if (!text) return null;
   const t = String(text).trim();
-  
-  // 1. Explicit keyword match: "Order #XYZ" or "Order XYZ"
-  const orderWordMatch = t.match(/order\s*#?\s*([A-Za-z0-9\-]+)/i);
+
+  const orderWordMatch = t.match(/order\s*#?\s*([A-Za-z0-9-]+)/i);
   if (orderWordMatch && orderWordMatch[1]) {
-    return orderWordMatch[1].toUpperCase().replace(/^#/, '');
+    return sanitizeDocId(orderWordMatch[1].toUpperCase());
   }
 
-  // 2. Hash token: "#J7001", "#S9010", "#VF-1002"
-  const hashMatch = t.match(/#([A-Za-z0-9\-]+)/);
+  const hashMatch = t.match(/#([A-Za-z0-9-]+)/);
   if (hashMatch && hashMatch[1]) {
-    return hashMatch[1].toUpperCase();
+    return sanitizeDocId(hashMatch[1].toUpperCase());
   }
 
-  // 3. Known format prefixes: VF-XXXX or VFS-XXXX
-  const vfMatch = t.match(/(?:VF-?|VFS-?)\d+/i);
+  const vfMatch = t.match(/\b(VFS?-?\d+)\b/i);
   if (vfMatch) {
-    return vfMatch[0].toUpperCase().replace('VF', 'VF-').replace('VF--', 'VF-');
+    const raw = vfMatch[1].toUpperCase();
+    if (raw.startsWith('VFS')) return sanitizeDocId(raw.replace(/^VFS-?/, 'VFS-'));
+    return sanitizeDocId(raw.replace(/^VF-?/, 'VF-'));
   }
 
-  // 4. Monthly code format: single letter month + number e.g. J7001, A8004, S9010
   const monthlyMatch = t.match(/\b([A-Z]\d{3,5})\b/i);
   if (monthlyMatch) {
-    return monthlyMatch[1].toUpperCase();
+    return sanitizeDocId(monthlyMatch[1].toUpperCase());
   }
 
   return null;
 }
 
+function verifyMetaSignature(req) {
+  const appSecret = process.env.META_APP_SECRET || process.env.WHATSAPP_APP_SECRET || '';
+  if (!appSecret) return true; // Enforced automatically once META_APP_SECRET is set on Vercel
+  const sigHeader = req.headers['x-hub-signature-256'] || '';
+  if (!sigHeader.startsWith('sha256=')) return false;
+  const rawBody = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
+  const expected = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
+  return timingSafeEqualStr(expected, sigHeader);
+}
+
 module.exports = async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-  if (req.method === 'OPTIONS') return res.status(200).end();
-
-  const VERIFY_TOKEN = 'vfs_jewels_webhook_secure';
+  res.setHeader('X-Content-Type-Options', 'nosniff');
 
   // 1. Webhook Verification (GET Request from Meta)
   if (req.method === 'GET') {
+    const verifyToken = process.env.WHATSAPP_VERIFY_TOKEN || '';
+    if (!verifyToken) {
+      return res.status(500).json({ error: 'WHATSAPP_VERIFY_TOKEN not configured' });
+    }
     const mode = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
 
-    if (mode === 'subscribe' && token === VERIFY_TOKEN) {
+    if (mode === 'subscribe' && timingSafeEqualStr(token, verifyToken)) {
       console.log('✅ Webhook successfully verified by Meta!');
-      try {
-        await sendTelegramMessage('🟢 <b>Meta Webhook Verified:</b> Callback challenge accepted successfully!');
-      } catch(e) {}
+      await sendTelegramMessage('🟢 <b>Meta Webhook Verified:</b> Callback challenge accepted successfully!').catch(() => {});
       res.setHeader('Content-Type', 'text/plain');
-      return res.status(200).send(challenge);
-    } else {
-      return res.status(403).json({ error: 'Verification token mismatch' });
+      return res.status(200).send(String(challenge || ''));
     }
+    return res.status(403).json({ error: 'Verification token mismatch' });
   }
 
   // 2. Incoming WhatsApp Events (POST Request from Meta)
   if (req.method === 'POST') {
+    if (!verifyMetaSignature(req)) {
+      console.warn('❌ Meta webhook signature mismatch');
+      return res.status(403).json({ error: 'Invalid webhook signature' });
+    }
+
     try {
       const payload = req.body;
-      if (payload && payload.object === 'whatsapp_business_account' && payload.entry) {
+      if (payload && payload.object === 'whatsapp_business_account' && Array.isArray(payload.entry)) {
         for (const entry of payload.entry) {
-          if (!entry.changes) continue;
-          for (const change of entry.changes) {
-            if (change.value && change.value.messages) {
-              for (const msg of change.value.messages) {
-                const senderPhone = msg.from;
-                const textBody = (msg.text?.body || '').trim();
-                console.log(`📩 Incoming message from +${senderPhone}: "${textBody}"`);
+          for (const change of entry.changes || []) {
+            for (const msg of change.value?.messages || []) {
+              const senderPhone = String(msg.from || '').replace(/\D/g, '');
+              const textBody = String(msg.text?.body || '').trim().slice(0, 500);
+              const cleanOrderId = extractOrderId(textBody);
 
-                // Extract Order ID from message
-                const extractedId = extractOrderId(textBody);
-                const cleanOrderId = extractedId ? extractedId.replace('#', '').trim() : null;
+              await sendTelegramMessage(
+                `📩 <b>Incoming WhatsApp Customer Message:</b>\n` +
+                `👤 <b>From:</b> +${escapeHtml(senderPhone)}\n` +
+                `💬 <b>Text:</b> "${escapeHtml(textBody)}"\n` +
+                `🔍 <b>Extracted Order ID:</b> ${cleanOrderId ? '#' + escapeHtml(cleanOrderId) : 'None detected'}`
+              ).catch(() => {});
 
-                // Send instant Telegram log to owner
+              if (!cleanOrderId) continue;
+
+              const order = await getFirestoreDoc('orders', cleanOrderId);
+              if (!order) {
                 await sendTelegramMessage(
-                  `📩 <b>Incoming WhatsApp Customer Message:</b>\n` +
-                  `👤 <b>From:</b> +${senderPhone}\n` +
-                  `💬 <b>Text:</b> "${textBody}"\n` +
-                  `🔍 <b>Extracted Order ID:</b> ${cleanOrderId ? '#' + cleanOrderId : 'None detected'}`
+                  `⚠️ <b>Order Not Found in Database:</b> #${escapeHtml(cleanOrderId)}\n` +
+                  `Customer +${escapeHtml(senderPhone)} asked for invoice.`
                 ).catch(() => {});
+                continue;
+              }
 
-                if (cleanOrderId) {
-                  // Lookup order in Firestore
-                  let order = await fetchOrderFromFirestore(cleanOrderId);
-                  if (!order) {
-                    order = await fetchOrderFromFirestore('#' + cleanOrderId);
-                  }
+              // Prevent IDOR: ensure sender phone matches the order's customer phone!
+              const sender10 = normalizePhone10(senderPhone);
+              const order10 = normalizePhone10(order.phone || '');
+              if (!sender10 || !order10 || sender10 !== order10) {
+                await sendWhatsAppMessage(
+                  senderPhone,
+                  `🔒 For your privacy, we can only share invoice details for Order #${cleanOrderId} with the registered phone number used at checkout. Please message us from that number or contact +91 9025327860 for help.`
+                );
+                await sendTelegramMessage(
+                  `🛡️ <b>Blocked cross-phone invoice request:</b> #${escapeHtml(cleanOrderId)} requested by +${escapeHtml(senderPhone)}`
+                ).catch(() => {});
+                continue;
+              }
 
-                  if (order) {
-                    const displayOrderId = order.id ? order.id.replace('#', '') : cleanOrderId;
-                    let itemsTxt = '';
-                    if (order.items && Array.isArray(order.items) && order.items.length > 0) {
-                      order.items.forEach((it, idx) => {
-                        itemsTxt += `${idx + 1}. *${it.name || 'Jewellery Item'}*\n   • Qty: ${it.qty || 1} | Price: ₹${it.price || 0}\n`;
-                        if (it.img) itemsTxt += `   • Photo: ${it.img}\n`;
-                      });
-                    } else {
-                      itemsTxt = `1. *Fashion Jewellery Order*\n   • Qty: 1 | Price: ₹${order.total || 0}\n`;
-                    }
+              const displayOrderId = String(order.id || cleanOrderId).replace(/^#/, '');
+              const items = Array.isArray(order.items) ? order.items : [];
+              const itemsTxt = items.length > 0
+                ? items.map((it, idx) =>
+                    `${idx + 1}. *${it.name || 'Jewellery Item'}*\n   • Qty: ${it.qty || 1} | Price: ₹${it.price || 0}`
+                  ).join('\n')
+                : `1. *Fashion Jewellery Order*\n   • Qty: 1 | Price: ₹${order.total || 0}`;
 
-                    const invoiceUrl = `https://www.vfsjewels.store/api/invoice?id=${encodeURIComponent(displayOrderId)}`;
-                    const photoSlipUrl = `https://www.vfsjewels.store/api/photo-slip?id=${encodeURIComponent(displayOrderId)}`;
+              const { invoiceUrl, photoSlipUrl } = buildSignedDocUrls(displayOrderId);
+              const discountSum = Number(order.advanceAdjusted || 0) + Number(order.walletDiscount || 0) + Number(order.couponDiscount || 0);
 
-                    const reply = 
+              const reply =
 `📄 *VFS JEWELS — TAX INVOICE & PACKING PHOTO SLIP*
 ━━━━━━━━━━━━━━━━━━━━━━━━━
 📦 *Order ID:* #${displayOrderId}
@@ -226,11 +144,12 @@ module.exports = async (req, res) => {
 🚚 *Delivery Address:* ${order.address || 'Standard Address'}, ${order.city || ''} ${order.pincode || ''}
 
 🛍️ *PRODUCTS ORDERED:*
-${itemsTxt}━━━━━━━━━━━━━━━━━━━━━━━━━
-💰 *Subtotal:* ₹${order.subtotal || order.total || 0}
-🚚 *Shipping:* ₹${order.shipping || 0}
-💳 *Advance / Discount:* -₹${(Number(order.advanceAdjusted || 0) + Number(order.walletDiscount || 0) + Number(order.couponDiscount || 0))}
-✅ *Total Amount:* ₹${order.total || 0}
+${itemsTxt}
+━━━━━━━━━━━━━━━━━━━━━━━━━
+💰 *Subtotal:* ₹${order.subtotal ?? order.total ?? 0}
+🚚 *Shipping:* ₹${order.shipping ?? 0}
+💳 *Advance / Discount:* -₹${discountSum}
+✅ *Total Amount:* ₹${order.total ?? 0}
 💳 *Payment Status:* ${order.status === 'paid' ? 'Paid Online ✅' : 'Payment Verification Pending ⏳'}
 
 🔗 *DOWNLOAD OFFICIAL PDFS (Click to Open):*
@@ -244,34 +163,22 @@ ${photoSlipUrl}
 Thank you for shopping with VFS Jewels! 💎✨
 Need help? Reply here anytime.`;
 
-                    const replyResult = await sendWhatsAppReply(senderPhone, reply);
-                    console.log(`📤 WhatsApp Free Session Reply to +${senderPhone} for #${displayOrderId}:`, replyResult);
-
-                    if (replyResult.ok) {
-                      await sendTelegramMessage(
-                        `✅ <b>WhatsApp Automated Reply Sent!</b>\n` +
-                        `📦 <b>Order:</b> #${displayOrderId}\n` +
-                        `👤 <b>To:</b> +${senderPhone}\n` +
-                        `📄 <a href="${invoiceUrl}">View Tax Invoice</a>\n` +
-                        `📸 <a href="${photoSlipUrl}">View Photo Slip</a>`
-                      ).catch(() => {});
-                    } else {
-                      await sendTelegramMessage(
-                        `⚠️ <b>WhatsApp Automated Reply Failed:</b>\n` +
-                        `📦 <b>Order:</b> #${displayOrderId}\n` +
-                        `👤 <b>To:</b> +${senderPhone}\n` +
-                        `❌ <b>Error:</b> <code>${String(replyResult.error || replyResult.status).slice(0, 300)}</code>\n` +
-                        `<i>(Check if Meta App is published or if Token is expired)</i>`
-                      ).catch(() => {});
-                    }
-                  } else {
-                    console.warn(`⚠️ Order not found in Firestore for ID: "${cleanOrderId}"`);
-                    await sendTelegramMessage(
-                      `⚠️ <b>Order Not Found in Database:</b> #${cleanOrderId}\n` +
-                      `Customer +${senderPhone} asked for invoice, but order #${cleanOrderId} was not found.`
-                    ).catch(() => {});
-                  }
-                }
+              const replyResult = await sendWhatsAppMessage(senderPhone, reply);
+              if (replyResult.ok) {
+                await sendTelegramMessage(
+                  `✅ <b>WhatsApp Automated Reply Sent!</b>\n` +
+                  `📦 <b>Order:</b> #${escapeHtml(displayOrderId)}\n` +
+                  `👤 <b>To:</b> +${escapeHtml(senderPhone)}\n` +
+                  `📄 <a href="${invoiceUrl}">View Tax Invoice</a>\n` +
+                  `📸 <a href="${photoSlipUrl}">View Photo Slip</a>`
+                ).catch(() => {});
+              } else {
+                await sendTelegramMessage(
+                  `⚠️ <b>WhatsApp Automated Reply Failed:</b>\n` +
+                  `📦 <b>Order:</b> #${escapeHtml(displayOrderId)}\n` +
+                  `👤 <b>To:</b> +${escapeHtml(senderPhone)}\n` +
+                  `❌ <b>Error:</b> <code>${escapeHtml(String(replyResult.error || replyResult.status).slice(0, 300))}</code>`
+                ).catch(() => {});
               }
             }
           }
@@ -279,7 +186,7 @@ Need help? Reply here anytime.`;
       }
       return res.status(200).json({ status: 'EVENT_RECEIVED' });
     } catch (err) {
-      console.error('❌ Error processing webhook event:', err);
+      console.error('❌ Webhook error:', err.message);
       return res.status(500).json({ error: 'Internal Server Error' });
     }
   }
