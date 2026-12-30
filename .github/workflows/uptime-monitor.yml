@@ -1,0 +1,39 @@
+name: VFS Jewels 24/7 Uptime Monitor
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+jobs:
+  health-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check /api/monitor health endpoint
+        run: |
+          RESPONSE=$(curl -sS -w "\n%{http_code}" --max-time 20 "https://www.vfsjewels.store/api/monitor")
+          CODE=$(echo "$RESPONSE" | tail -n1)
+          BODY=$(echo "$RESPONSE" | sed '$d')
+          echo "HTTP $CODE"
+          echo "$BODY"
+          if [ "$CODE" -ne 200 ]; then
+            echo "::error::VFS Jewels health check FAILED with HTTP $CODE!"
+            exit 1
+          fi
+
+      - name: Check homepage & wholesale pages
+        run: |
+          for URL in \
+            "https://www.vfsjewels.store/" \
+            "https://www.vfsjewels.store/wholesale.html" \
+            "https://www.vfsjewels.store/admin/admin.html" \
+            "https://www.vfsjewels.store/faq.html" \
+            "https://www.vfsjewels.store/vfs-monitor.js"; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$URL")
+            echo "$URL -> HTTP $STATUS"
+            if [ "$STATUS" -ne 200 ]; then
+              echo "::error::$URL returned HTTP $STATUS"
+              exit 1
+            fi
+          done
