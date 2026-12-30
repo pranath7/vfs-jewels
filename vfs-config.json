@@ -12,7 +12,7 @@
     "uploadPreset": "vfs_preset"
   },
   "storeStatus": {
-    "paymentsPaused": true,
+    "paymentsPaused": false,
     "pauseTitle": "Orders & Payments Temporarily Paused",
     "pauseNotice": "We are temporarily pausing checkout & online payments for maintenance and inventory updates. You can still browse our collections. We will resume accepting orders shortly!",
     "whatsAppNotice": "For urgent inquiries or custom orders, message us on WhatsApp.",
