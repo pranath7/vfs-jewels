@@ -1503,14 +1503,20 @@ function renderProducts(filter) {
             const minQty = p.moq ? parseInt(p.moq) : 1;
             const isOOS = getStockForProduct(p) <= 0;
             
+            const wsUnlockedNow = (typeof wholesaleUnlocked !== 'undefined' && wholesaleUnlocked) || localStorage.getItem('vfs_wholesale_unlocked') === 'true';
             const wsPrice = getWholesalePrice(p);
             const retailMrp = p.mrp || Math.round(wsPrice * 2.5);
             const off = pct(wsPrice, retailMrp);
             
-            let priceHtml = `
+            let priceHtml = wsUnlockedNow
+              ? `
               <span class="price-now" style="color:var(--color-primary); font-weight:800; font-size:1.15rem;">${fmt(wsPrice)}</span>
               <span class="price-was">${fmt(retailMrp)}</span>
               <span class="price-off">${off}% OFF</span>
+            `
+              : `
+              <span class="price-now" style="color:var(--color-secondary); font-weight:800; font-size:1.05rem;">🔒 Unlock Rate</span>
+              <span class="price-was">MRP ${fmt(retailMrp)}</span>
             `;
             let quickActionHtml = `<div class="p-quick" data-add="${p.id}">Add to Cart</div>`;
             
@@ -1624,14 +1630,20 @@ function loadNextBatch(cat, list, scrollRow) {
   newItems.forEach(p => {
     const isWL = wishlist.includes(p.id);
     
+    const wsUnlockedNow = (typeof wholesaleUnlocked !== 'undefined' && wholesaleUnlocked) || localStorage.getItem('vfs_wholesale_unlocked') === 'true';
     const wsPrice = getWholesalePrice(p);
     const retailMrp = p.mrp || Math.round(wsPrice * 2.5);
     const off = pct(wsPrice, retailMrp);
     
-    let priceHtml = `
+    let priceHtml = wsUnlockedNow
+      ? `
       <span class="price-now" style="color:var(--color-primary); font-weight:800; font-size:1.15rem;">${fmt(wsPrice)}</span>
       <span class="price-was">${fmt(retailMrp)}</span>
       <span class="price-off">${off}% OFF</span>
+    `
+      : `
+      <span class="price-now" style="color:var(--color-secondary); font-weight:800; font-size:1.05rem;">🔒 Unlock Rate</span>
+      <span class="price-was">MRP ${fmt(retailMrp)}</span>
     `;
     let quickActionHtml = `<div class="p-quick" data-add="${p.id}">Add to Cart</div>`;
     
@@ -1789,14 +1801,20 @@ function getProductCardHtml(p) {
   const minQty = p.moq ? parseInt(p.moq) : 1;
   const isOOS = getStockForProduct(p) <= 0;
   
+  const wsUnlockedNow = (typeof wholesaleUnlocked !== 'undefined' && wholesaleUnlocked) || localStorage.getItem('vfs_wholesale_unlocked') === 'true';
   const wsPrice = getWholesalePrice(p);
   const retailMrp = p.mrp || Math.round(wsPrice * 2.5);
   const off = pct(wsPrice, retailMrp);
   
-  let priceHtml = `
+  let priceHtml = wsUnlockedNow
+    ? `
     <span class="price-now" style="color:var(--color-primary); font-weight:800; font-size:1.15rem;">${fmt(wsPrice)}</span>
     <span class="price-was">${fmt(retailMrp)}</span>
     <span class="price-off">${off}% OFF</span>
+  `
+    : `
+    <span class="price-now" style="color:var(--color-secondary); font-weight:800; font-size:1.05rem;">🔒 Unlock Rate</span>
+    <span class="price-was">MRP ${fmt(retailMrp)}</span>
   `;
   let quickActionHtml = `<div class="p-quick" data-add="${p.id}">Add to Cart</div>`;
   
@@ -3680,14 +3698,20 @@ function openPDP(id) {
   let priceHtml = '';
   let qtyCartHtml = '';
   
+  const wsUnlockedNow = (typeof wholesaleUnlocked !== 'undefined' && wholesaleUnlocked) || localStorage.getItem('vfs_wholesale_unlocked') === 'true';
   const wsPrice = getWholesalePrice(p);
   const retailMrp = p.mrp || Math.round(wsPrice * 2.5);
   const offPct = pct(wsPrice, retailMrp);
   
-  priceHtml = `
+  priceHtml = wsUnlockedNow
+    ? `
     <span class="pdp-price-now" style="color:var(--color-primary); font-weight:800; font-size:1.8rem;">${fmt(wsPrice)} <span style="font-size:1.1rem;font-weight:400;color:#888;">(Wholesale Price)</span></span>
     <span class="pdp-price-was">${fmt(retailMrp)}</span>
     <span class="pdp-price-off">${offPct}% OFF</span>
+  `
+    : `
+    <span class="pdp-price-now" style="color:var(--color-secondary); font-weight:800; font-size:1.6rem;">🔒 Login &amp; Unlock Wholesale Rate</span>
+    <span class="pdp-price-was">MRP ${fmt(retailMrp)}</span>
   `;
   
   qtyCartHtml = `

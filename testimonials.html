@@ -12,6 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>try{if(localStorage.getItem('vfs_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
   <link rel="stylesheet" href="style.css">
   <style>
     :root {
@@ -22,6 +23,13 @@
       --test-text: #2D3748;
       --test-muted: #718096;
       --test-border: rgba(212,175,55,0.25);
+    }
+    [data-theme="dark"] {
+      --test-bg: #0D0F14;
+      --test-card: #161A24;
+      --test-text: #F1F5F9;
+      --test-muted: #94A3B8;
+      --test-border: rgba(212,175,55,0.35);
     }
     body {
       background-color: var(--test-bg);
