@@ -27,10 +27,14 @@
 
   function sendReport(payload) {
     try {
+      var host = String(window.location.hostname || '');
+      if (/^vfs-jewels-[a-z0-9]+-/i.test(host) && /\.vercel\.app$/i.test(host)) return;
       var msg = String(payload.message || '').trim();
       if (!msg || /^Script error\.?$/i.test(msg)) return;
       var src = String(payload.source || '');
       if (/extension:\/\//i.test(src)) return;
+      if (/\/_vercel\/(insights|speed-insights)\//i.test(src) || /\/_vercel\/(insights|speed-insights)\//i.test(msg)) return;
+      if (msg === 'Unknown JS error' && !src && !payload.lineno) return;
 
       var fp = (payload.type || 'err') + '|' + msg.slice(0, 100) + '|' + src + '|' + (payload.lineno || 0);
       if (!canSend(fp)) return;
@@ -68,7 +72,7 @@
     if (!event) return;
     if (event.target && event.target !== window && (event.target.tagName === 'SCRIPT' || event.target.tagName === 'IMG')) {
       var assetUrl = event.target.src || '';
-      if (assetUrl && (assetUrl.indexOf(window.location.origin) === 0 || assetUrl.indexOf('res.cloudinary.com') !== -1)) {
+      if (assetUrl && !/\/_vercel\/(insights|speed-insights)\//i.test(assetUrl) && (assetUrl.indexOf(window.location.origin) === 0 || assetUrl.indexOf('res.cloudinary.com') !== -1)) {
         sendReport({
           type: 'asset_' + event.target.tagName.toLowerCase(),
           message: 'Failed to load ' + event.target.tagName.toLowerCase() + ': ' + assetUrl,
