@@ -3189,6 +3189,8 @@ $('#coForm').addEventListener('submit', async (e) => {
 // Reusable function to finalize order, record payment, deduct stock, and show success screen
 async function finalizeOrderAndProceed(paymentMethod, transactionId = '') {
   if (!activeCheckoutOrder) return;
+  let signedInvoiceUrl = '';
+  let signedPhotoSlipUrl = '';
   
   // Set payment details on order
   activeCheckoutOrder.status = (paymentMethod === 'Online' || paymentMethod === 'Wallet Credit' || paymentMethod === 'Wallet') ? 'paid' : 'unpaid';
@@ -3255,8 +3257,6 @@ async function finalizeOrderAndProceed(paymentMethod, transactionId = '') {
     renderProducts(currentFilter);
 
     // ── AUTO SEND WHATSAPP ORDER CONFIRMATION TO CUSTOMER ──
-    let signedInvoiceUrl = '';
-    let signedPhotoSlipUrl = '';
     try {
       const waResponse = await fetch('/api/send-order-whatsapp', {
         method: 'POST',
