@@ -246,12 +246,47 @@ async function refreshCloudData() {
       console.warn("⚠️ VFS Admin: Firestore product sync failed", e);
     }
   }
+window.setCloudSyncBadge = function(state, text) {
+  const el = document.getElementById('cloudSyncBadge');
+  if (!el) return;
+  const styles = {
+    synced:  { bg: '#064e3b', fg: '#6ee7b7', label: text || '● Cloud Synced' },
+    syncing: { bg: '#78350f', fg: '#fcd34d', label: text || '● Syncing...' },
+    error:   { bg: '#7f1d1d', fg: '#fca5a5', label: text || '● Sync Error' },
+    offline: { bg: '#374151', fg: '#d1d5db', label: text || '● Offline' }
+  };
+  const s = styles[state] || styles.offline;
+  el.style.background = s.bg;
+  el.style.color = s.fg;
+  el.textContent = s.label;
+};
+
   window.VFS_STOCK_CACHE = {};
   if (Array.isArray(window.VFS_PRODUCTS_CACHE)) {
     for (const p of window.VFS_PRODUCTS_CACHE) {
       const s = (p.stock !== undefined && p.stock !== null) ? Number(p.stock) : 0;
       window.VFS_STOCK_CACHE[p.id] = s;
       window.VFS_STOCK_CACHE[String(p.id)] = s;
+    }
+  }
+  // Single batched preload of product_stock (replaces 280 individual doc reads!)
+  if (window.VFS_CLOUD_ACTIVE && window.db) {
+    try {
+      const stockSnap = await window.db.collection('product_stock').get();
+      stockSnap.forEach(doc => {
+        const d = doc.data();
+        if (d && d.stock !== undefined && !isNaN(Number(d.stock))) {
+          const val = Number(d.stock);
+          window.VFS_STOCK_CACHE[doc.id] = val;
+          if (!isNaN(Number(doc.id))) window.VFS_STOCK_CACHE[Number(doc.id)] = val;
+          const prod = (window.VFS_PRODUCTS_CACHE || []).find(p => String(p.id) === String(doc.id));
+          if (prod) prod.stock = val;
+        }
+      });
+      window.setCloudSyncBadge('synced', '● Live Cloud Synced');
+    } catch (e) {
+      console.warn('⚠️ VFS Admin: Bulk stock preload warning', e);
+      window.setCloudSyncBadge('error', '● Stock Sync Error');
     }
   }
 
@@ -262,10 +297,48 @@ async function refreshCloudData() {
     renderSearchCatalog();
   }
   setupRealtimeAdminProductsListener();
+  setupRealtimeAdminStockListener();
   setupRealtimeAdminCategoriesListener();
   if (typeof renderAdminCategoryChips === 'function') {
     renderAdminCategoryChips();
   }
+}
+
+window._vfsAdminStockListenerActive = false;
+function setupRealtimeAdminStockListener() {
+  if (!window.db || window._vfsAdminStockListenerActive) return;
+  window._vfsAdminStockListenerActive = true;
+  try {
+    window.db.collection('product_stock').onSnapshot(snapshot => {
+      if (!snapshot) return;
+      let changed = false;
+      snapshot.docChanges().forEach(change => {
+        const data = change.doc.data();
+        if (!data || data.stock === undefined) return;
+        const pId = String(change.doc.id);
+        const val = Number(data.stock);
+        if (isNaN(val)) return;
+        if (window.VFS_STOCK_CACHE[pId] !== val) changed = true;
+        window.VFS_STOCK_CACHE[pId] = val;
+        if (!isNaN(Number(pId))) window.VFS_STOCK_CACHE[Number(pId)] = val;
+        const prod = (window.VFS_PRODUCTS_CACHE || []).find(p => String(p.id) === pId);
+        if (prod && prod.stock !== val) {
+          prod.stock = val;
+          changed = true;
+        }
+      });
+      window.setCloudSyncBadge('synced', '● Live Cloud Synced');
+      if (changed) {
+        const activeEdit = document.querySelector('.prod-edit-mode[style*="flex"]');
+        if (!activeEdit && typeof renderSearchCatalog === 'function') {
+          renderSearchCatalog();
+        }
+      }
+    }, err => {
+      console.warn('Admin stock snapshot warning:', err);
+      window.setCloudSyncBadge('error', '● Sync Error');
+    });
+  } catch (e) {}
 }
 
 window._vfsAdminProductsListenerActive = false;
@@ -745,6 +818,8 @@ window.VFS_DB = {
         console.log(`🔥 Firestore: Batched saved ${productsList.length} products.`);
       } catch(e) {
         console.error("Firestore write products error:", e);
+        if (window.setCloudSyncBadge) window.setCloudSyncBadge('error', '● Sync Failed');
+        throw e;
       }
     }
     try {
@@ -906,11 +981,14 @@ window.VFS_DB = {
 
   saveProductStock: async function(productId, stock) {
     const idStr = String(productId);
-    const numStock = isNaN(parseInt(stock)) ? 0 : parseInt(stock);
+    const numStock = isNaN(parseInt(stock, 10)) ? 0 : Math.max(0, parseInt(stock, 10));
     if (window.VFS_STOCK_CACHE) {
       window.VFS_STOCK_CACHE[idStr] = numStock;
       window.VFS_STOCK_CACHE[productId] = numStock;
     }
+    const cachedProd = (window.VFS_PRODUCTS_CACHE || []).find(p => String(p.id) === idStr);
+    if (cachedProd) cachedProd.stock = numStock;
+
     if (!window.VFS_OOS_TIMESTAMPS) {
       try {
         window.VFS_OOS_TIMESTAMPS = JSON.parse(localStorage.getItem('vfs_oos_tracker') || '{}');
@@ -930,10 +1008,19 @@ window.VFS_DB = {
     } catch(e) {}
 
     if (window.VFS_CLOUD_ACTIVE && window.db) {
+      if (window.setCloudSyncBadge) window.setCloudSyncBadge('syncing', '● Saving Stock...');
       try {
-        await window.db.collection('product_stock').doc(idStr).set({ stock: numStock, outOfStockSince: oosTimestamp }, { merge: true });
+        // Atomic dual-write to BOTH product_stock/{id} AND products/{id} for instant sync across all views!
+        const batch = window.db.batch();
+        const stockPayload = { stock: numStock, outOfStockSince: oosTimestamp, updatedAt: Date.now() };
+        batch.set(window.db.collection('product_stock').doc(idStr), stockPayload, { merge: true });
+        batch.set(window.db.collection('products').doc(idStr), stockPayload, { merge: true });
+        await batch.commit();
+        if (window.setCloudSyncBadge) window.setCloudSyncBadge('synced', '● Live Cloud Synced');
       } catch(e) {
         console.error("Firestore write stock error:", e);
+        if (window.setCloudSyncBadge) window.setCloudSyncBadge('error', '● Stock Save Failed');
+        throw e;
       }
     }
     try {
@@ -1091,17 +1178,23 @@ window.renderSearchCatalog = async function() {
               <div class="product-manager-card" id="prodCard_${p.id}">
                 <!-- View Mode -->
                 <div class="prod-view-mode" id="viewMode_${p.id}">
-                  <img src="${getImgSrc(p.img)}" alt="${p.name}" class="prod-img" onerror="this.style.display='none'">
+                  <img src="${safeHref(getImgSrc(p.img))}" alt="${escapeHtml(p.name)}" class="prod-img" onerror="this.style.display='none'">
                   <div class="prod-details">
-                    <span class="prod-sku">${p.sku || 'No SKU'}</span>
-                    <h4 class="prod-title">${p.name}</h4>
+                    <span class="prod-sku">${escapeHtml(p.sku || 'No SKU')}</span>
+                    <h4 class="prod-title">${escapeHtml(p.name)}</h4>
                     <p class="prod-meta" style="line-height:1.4; font-size:1.15rem;">
-                      ${(p.cat || 'uncategorized').toUpperCase()}<br>
+                      ${escapeHtml((p.cat || 'uncategorized').toUpperCase())}<br>
                       Retail: <strong>${fmt(p.price)}</strong> &bull; 
                       Wholesale: <strong>${fmt(wsPriceVal)}</strong><br>
                       MOQ: <strong>${moqVal} pcs</strong> &bull; 
                       Stock: ${stockStatusHtml}
                     </p>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+                      <button type="button" onclick="quickAdjustStock('${escapeHtml(p.id)}', -1)" style="background:#374151;color:#fff;border:none;border-radius:4px;padding:4px 10px;font-size:1rem;font-weight:700;cursor:pointer;">−1</button>
+                      <button type="button" onclick="quickAdjustStock('${escapeHtml(p.id)}', 1)" style="background:#065f46;color:#fff;border:none;border-radius:4px;padding:4px 10px;font-size:1rem;font-weight:700;cursor:pointer;">+1</button>
+                      <button type="button" onclick="quickAdjustStock('${escapeHtml(p.id)}', 5)" style="background:#047857;color:#fff;border:none;border-radius:4px;padding:4px 10px;font-size:1rem;font-weight:700;cursor:pointer;">+5</button>
+                      <button type="button" onclick="quickAdjustStock('${escapeHtml(p.id)}', 10)" style="background:#D4AF37;color:#111;border:none;border-radius:4px;padding:4px 10px;font-size:1rem;font-weight:800;cursor:pointer;">+10</button>
+                    </div>
                   </div>
                   <div class="prod-actions">
                     <button class="btn-card-secondary" onclick="editProductInline('${p.id}')">Edit</button>
@@ -1113,7 +1206,7 @@ window.renderSearchCatalog = async function() {
                   <div class="edit-fields">
                     <div class="edit-group">
                       <label>Product Title</label>
-                      <input type="text" id="editTitle_${p.id}" value="${p.name.replace(/"/g, '&quot;')}">
+                      <input type="text" id="editTitle_${escapeHtml(p.id)}" value="${escapeHtml(p.name)}">
                     </div>
                     <div class="edit-group">
                       <label>Retail Price (₹)</label>
@@ -1162,6 +1255,22 @@ window.renderSearchCatalog = async function() {
   }
   
   resultBox.innerHTML = html;
+};
+
+window.quickAdjustStock = async function(id, delta) {
+  const idStr = String(id);
+  const prod = (window.VFS_PRODUCTS_CACHE || []).find(p => String(p.id) === idStr);
+  const cur = window.VFS_STOCK_CACHE[idStr] !== undefined
+    ? Number(window.VFS_STOCK_CACHE[idStr])
+    : Number(prod?.stock || 0);
+  const next = Math.max(0, cur + Number(delta));
+  try {
+    await window.VFS_DB.saveProductStock(idStr, next);
+    adminToast(`Stock updated to ${next} & synced live! ⚡`);
+    renderSearchCatalog();
+  } catch (err) {
+    adminToast('Cloud stock sync failed: ' + err.message, 'error');
+  }
 };
 
 window.editProductInline = function(id) {
@@ -3271,6 +3380,7 @@ $('#productForm').addEventListener('submit', async (e) => {
       wholesalePrice: wsPrice,
       moq: moqVal,
       desc: $('#singDesc').value.trim(),
+      stock: stockVal,
       img: mainImg,
       imgs: imagesList,
       rating: parseFloat((4.5 + Math.random() * 0.5).toFixed(1)),
@@ -3307,7 +3417,8 @@ $('#productForm').addEventListener('submit', async (e) => {
       const retailPrice = +prices[idx].value;
       const wsPrice = +wsPrices[idx].value || Math.round(retailPrice * 0.6);
       const moqVal = parseInt(moqs[idx].value) || 1;
-      const stockVal = parseInt(stocks[idx].value) || 5;
+      const rawBulkStock = parseInt(stocks[idx].value, 10);
+      const stockVal = isNaN(rawBulkStock) ? 0 : Math.max(0, rawBulkStock);
 
       const productSku = generateSKU(idx);
       const productId = parseInt(productSku.replace('SN-', ''));
@@ -3322,6 +3433,7 @@ $('#productForm').addEventListener('submit', async (e) => {
         mrp: retailPrice,
         wholesalePrice: wsPrice,
         moq: moqVal,
+        stock: stockVal,
         desc: descs[idx].value.trim(),
         img: mainImg,
         imgs: [mainImg],

@@ -199,8 +199,9 @@ function setupRealtimeProductsListener() {
         } catch(e) {}
 
         console.log("🔥 Real-time sync: Catalog updated from Firestore.");
-        if (typeof renderProducts === 'function') renderProducts(null);
+        if (typeof renderProducts === 'function') renderProducts(typeof currentFilter !== 'undefined' ? currentFilter : null);
         if (typeof renderProductShelves === 'function') renderProductShelves();
+        if (typeof renderWishlist === 'function') renderWishlist();
         if (typeof updateCounts === 'function') updateCounts();
         if (typeof window.renderDynamicHeaderCategories === 'function') window.renderDynamicHeaderCategories();
         if (typeof populateDrawerCategories === 'function') populateDrawerCategories();
@@ -221,17 +222,19 @@ function setupRealtimeProductsListener() {
       console.warn("Firestore products snapshot listener note:", err);
     });
 
-    // Real-time stock updates
+    // Real-time stock updates (always updates cache, products, wishlist, category page & open PDP!)
     window.db.collection('product_stock').onSnapshot(snapshot => {
       if (!snapshot) return;
       let stockChanged = false;
       snapshot.docChanges().forEach(change => {
         const data = change.doc.data();
-        if (!data) return;
-        const pId = change.doc.id;
+        if (!data || data.stock === undefined) return;
+        const pId = String(change.doc.id);
         const newStock = Number(data.stock);
         if (!isNaN(newStock)) {
           const numId = !isNaN(Number(pId)) ? Number(pId) : pId;
+          const prevVal = window.VFS_STOCK_CACHE[pId];
+          if (prevVal !== newStock) stockChanged = true;
           window.VFS_STOCK_CACHE[pId] = newStock;
           window.VFS_STOCK_CACHE[numId] = newStock;
           const p = (window.VFS_PRODUCTS_CACHE || PRODUCTS).find(x => String(x.id) === pId);
@@ -242,8 +245,19 @@ function setupRealtimeProductsListener() {
         }
       });
       if (stockChanged) {
-        if (typeof renderProducts === 'function') renderProducts(null);
+        if (typeof renderProducts === 'function') renderProducts(typeof currentFilter !== 'undefined' ? currentFilter : null);
         if (typeof renderProductShelves === 'function') renderProductShelves();
+        if (typeof renderWishlist === 'function') renderWishlist();
+        const catView = document.getElementById('categoryPageView');
+        if (catView && catView.style.display !== 'none' && typeof window.location.hash === 'string' && window.location.hash.startsWith('#category=') && typeof openCategoryPage === 'function') {
+          openCategoryPage(window.location.hash.replace('#category=', ''));
+        }
+        if (window.currentPdpProductId) {
+          const modal = document.getElementById('productModal') || document.getElementById('pdpOverlay');
+          if (modal && (modal.classList.contains('active') || modal.style.display !== 'none') && typeof openPDP === 'function') {
+            openPDP(window.currentPdpProductId);
+          }
+        }
       }
     }, err => {
       console.warn("Firestore stock snapshot listener note:", err);
@@ -2314,7 +2328,7 @@ function renderWishlist() {
   body.innerHTML = wishlist.map(id => {
     const p = fullCatalog.find(x => x.id === id);
     if (!p) return '';
-    const isOos = (typeof getProductStock === 'function' ? getProductStock(p.id) : Number(p.stock || 0)) <= 0;
+    const isOos = getStockForProduct(p) <= 0;
     return `
       <div class="dw-item" data-id="${p.id}">
         <img class="dw-item-img dw-pdp-link" src="${clOpt(p.img, 150)}" alt="${p.name}" style="cursor:pointer">

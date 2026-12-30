@@ -67,7 +67,7 @@
     <!-- HEADER -->
     <header class="main-header">
       <div class="header-title">
-        <span class="logo-text-top">VFS<span class="dot">.</span><span class="badge-admin">Admin</span></span>
+        <span class="logo-text-top">VFS<span class="dot">.</span><span class="badge-admin">Admin</span> <span id="cloudSyncBadge" style="display:inline-block;margin-left:8px;padding:3px 10px;border-radius:999px;font-size:0.75rem;font-weight:700;background:#1f2937;color:#9ca3af;vertical-align:middle;">● Connecting...</span></span>
         <h1 id="tabTitle">Orders Dashboard</h1>
         <p id="tabSubtitle">Manage customer orders, confirm payments, and scan tracking barcodes.</p>
       </div>
@@ -889,11 +889,11 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
   <script src="https://unpkg.com/@zxing/library@0.19.1/umd/index.min.js" defer></script>
-  <script src="admin.js?v=20261228_monitor_v1" defer></script>
+  <script src="admin.js?v=20261230_sync_v1" defer></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/admin/sw.js?v=20261228_v11').then(reg => {
+        navigator.serviceWorker.register('/admin/sw.js?v=20261230_v12').then(reg => {
           reg.update();
         }).catch(() => {});
       });
