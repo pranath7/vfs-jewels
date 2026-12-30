@@ -73,7 +73,48 @@ window.VFS_CONFIG = {
 window.VFS_PRODUCTS_CACHE = [];
 window.VFS_STOCK_CACHE = {};
 
-const ADMIN_ALLOWED_EMAILS = new Set(['admin@vfsjewels.store']);
+const ADMIN_ALLOWED_EMAILS = new Set([
+  'admin@vfsjewels.store',
+  'pranath7@gmail.com',
+  'jewelsvfs@gmail.com'
+]);
+
+window.handleAdminGoogleSignIn = async function() {
+  const errorMsg = $('#loginErrorMsg');
+  const btn = $('#btnAdminGoogleSignIn');
+  if (errorMsg) errorMsg.textContent = '';
+  if (!window.VFS_CLOUD_ACTIVE || !window.firebase || !firebase.auth) {
+    if (errorMsg) errorMsg.textContent = 'Firebase Auth is not initialized.';
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.style.opacity = '0.7';
+  }
+  try {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    await firebase.auth().signInWithPopup(provider);
+    adminToast('Signed in with Google! 🔑');
+  } catch (err) {
+    if (err.code === 'auth/popup-blocked' || err.code === 'auth/cancelled-popup-request') {
+      try {
+        const provider = new firebase.auth.GoogleAuthProvider();
+        await firebase.auth().signInWithRedirect(provider);
+        return;
+      } catch (redirErr) {
+        if (errorMsg) errorMsg.textContent = redirErr.message || 'Google Sign-In failed.';
+      }
+    } else if (err.code !== 'auth/popup-closed-by-user') {
+      if (errorMsg) errorMsg.textContent = err.message || 'Google Sign-In failed.';
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.style.opacity = '1';
+    }
+  }
+};
 
 async function getAdminAuthHeaders() {
   const headers = { 'Content-Type': 'application/json' };
