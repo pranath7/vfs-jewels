@@ -147,7 +147,7 @@ async function createPhotoSlipPDF(order, items) {
       const imgY = y + 8;
       if (imgBuf) {
         try {
-          doc.image(imgBuf, imgX, imgY, { width: IMG_SIZE, height: IMG_SIZE });
+          doc.image(imgBuf, imgX, imgY, { fit: [IMG_SIZE, IMG_SIZE], align: 'center', valign: 'center' });
         } catch (e) {
           doc.rect(imgX, imgY, IMG_SIZE, IMG_SIZE).fillAndStroke('#F0F0F0', GOLD);
           doc.fillColor(GRAY).fontSize(9).text('VFS JEWELS', imgX + 30, imgY + 60);
@@ -158,21 +158,21 @@ async function createPhotoSlipPDF(order, items) {
       }
 
       doc.rect(x + 4, y + 8, 20, 20).fill(GOLD);
-      doc.fillColor('#fff').fontSize(9).font('Helvetica-Bold').text(String(i + 1), x + 8, y + 13);
+      doc.fillColor('#fff').fontSize(9).font('Helvetica-Bold').text(String(i + 1), x + 4, y + 13, { width: 20, align: 'center' });
 
       const textY = imgY + IMG_SIZE + 6;
-      doc.fillColor(GOLD).fontSize(8.5).font('Helvetica-Bold').text(`SKU: ${sku}`, x + 6, textY, { width: CARD_W - 12 });
-      doc.fillColor(DARK).fontSize(8).font('Helvetica').text(name.substring(0, 34), x + 6, textY + 12, { width: CARD_W - 12 });
+      doc.fillColor(GOLD).fontSize(8.5).font('Helvetica-Bold').text(`SKU: ${sku}`, x + 8, textY, { width: CARD_W - 16, lineBreak: false });
+      doc.fillColor(DARK).fontSize(7.6).font('Helvetica').text(name, x + 8, textY + 12, { width: CARD_W - 16, lineBreak: false, ellipsis: true });
 
       doc.fillColor(DARK).fontSize(8).font('Helvetica')
-        .text(`Qty: ${qty}`, x + 6, textY + 24)
-        .text(`Price: ${fmt(price)}`, x + 65, textY + 24)
-        .text('Total: ', x + 140, textY + 24, { continued: true });
-      doc.fillColor(GOLD).font('Helvetica-Bold').text(fmt(total), { continued: false });
+        .text(`Qty: ${qty}`, x + 8, textY + 24, { lineBreak: false })
+        .text(`Price: ${fmt(price)}`, x + 58, textY + 24, { lineBreak: false })
+        .text('Total: ', x + 138, textY + 24, { continued: true, lineBreak: false });
+      doc.fillColor(GOLD).font('Helvetica-Bold').text(fmt(total), { continued: false, lineBreak: false });
     }
 
     y += CARD_H + 15;
-    if (y + 80 > 800) {
+    if (y + 110 > 780) {
       doc.addPage();
       drawHeader(doc);
       y = 56;
@@ -180,30 +180,41 @@ async function createPhotoSlipPDF(order, items) {
 
     const subtotal = items.reduce((s, item) => s + Number(item.price || 0) * Number(item.qty || 1), 0);
     const shipping = (order.shipping !== undefined && order.shipping !== null && order.shipping !== '') ? Number(order.shipping) : 90;
-    const grandTotal = (order.total !== undefined && order.total !== null && order.total !== '') ? Number(order.total) : subtotal + shipping;
+    const totalDiscounts = Number(order.couponDiscount || 0) + Number(order.walletDiscount || 0) + Number(order.advanceAdjusted || order.advanceDeducted || 0);
+    const grandTotal = (order.total !== undefined && order.total !== null && order.total !== '') ? Number(order.total) : Math.max(0, subtotal + shipping - totalDiscounts);
 
     doc.moveTo(MARGIN, y).lineTo(PAGE_W - MARGIN, y).lineWidth(1).stroke(GOLD);
-    y += 8;
+    y += 10;
 
-    doc.rect(MARGIN, y, 235, 55).fillAndStroke(LIGHT_GOLD_BG, GOLD);
-    doc.fillColor(GOLD).fontSize(8).font('Helvetica-Bold').text('PACKING & QUALITY CHECKLIST:', MARGIN + 8, y + 8);
+    doc.rect(MARGIN, y, 250, 66).fillAndStroke(LIGHT_GOLD_BG, GOLD);
+    doc.fillColor(GOLD).fontSize(8).font('Helvetica-Bold').text('PACKING & QUALITY CHECKLIST:', MARGIN + 10, y + 9, { lineBreak: false });
     doc.fillColor(DARK).fontSize(7.5).font('Helvetica')
-      .text('[OK] Items Count Verified   [OK] Anti-Tarnish Bubble Wrap', MARGIN + 8, y + 22)
-      .text('[OK] GST Invoice Enclosed  [OK] Sealed Tamper-Proof Box', MARGIN + 8, y + 34)
-      .text('[OK] Product Photos Matched to Shipped Items', MARGIN + 8, y + 46);
+      .text('[OK] Items Count Verified    [OK] Anti-Tarnish Bubble Wrap', MARGIN + 10, y + 24, { lineBreak: false })
+      .text('[OK] GST Invoice Enclosed    [OK] Sealed Tamper-Proof Box', MARGIN + 10, y + 37, { lineBreak: false })
+      .text('[OK] Product Photos Matched to Shipped Items', MARGIN + 10, y + 50, { lineBreak: false });
 
     const rx = 320;
-    doc.fillColor(DARK).fontSize(8.5).font('Helvetica')
-      .text('Total SKUs:', rx, y + 8).text(String(items.length), rx + 150, y + 8)
-      .text('Subtotal:', rx, y + 22).text(fmt(subtotal), rx + 150, y + 22)
-      .text('Delivery:', rx, y + 36).text(shipping === 0 ? 'FREE' : fmt(shipping), rx + 150, y + 36);
+    const rvX = 435;
+    const rvW = 122;
+    let ry = y + 4;
+    const drawSumRow = (lbl, val, color = DARK, bold = false) => {
+      doc.fillColor(color).font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5)
+        .text(lbl, rx, ry, { width: 112, lineBreak: false })
+        .text(val, rvX, ry, { width: rvW, align: 'right', lineBreak: false });
+      ry += 14;
+    };
+    drawSumRow('Total SKUs:', String(items.length));
+    drawSumRow('Subtotal:', fmt(subtotal));
+    drawSumRow('Delivery:', shipping === 0 ? 'FREE' : fmt(shipping));
+    if (totalDiscounts > 0) drawSumRow('Discounts / Wallet:', `-${fmt(totalDiscounts)}`, '#2E7D32', true);
 
-    doc.moveTo(rx, y + 49).lineTo(PAGE_W - MARGIN, y + 49).lineWidth(1).stroke(GOLD);
-    doc.fontSize(10).font('Helvetica-Bold').fillColor(DARK).text('GRAND TOTAL:', rx, y + 54);
-    doc.fontSize(11).fillColor(GOLD).text(fmt(grandTotal), rx + 155, y + 54);
+    doc.moveTo(rx, ry + 2).lineTo(PAGE_W - MARGIN, ry + 2).lineWidth(1).stroke(GOLD);
+    doc.fontSize(9.5).font('Helvetica-Bold').fillColor(DARK).text('GRAND TOTAL:', rx, ry + 8, { lineBreak: false });
+    doc.fontSize(11).fillColor(GOLD).text(fmt(grandTotal), rvX, ry + 7, { width: rvW, align: 'right', lineBreak: false });
 
+    // Footer placed safely inside page bottom margin (prevents blank orphan page!)
     doc.fillColor(GRAY).fontSize(7).font('Helvetica')
-      .text('VFS Jewels | 42, Natwar Kurpa Complex, Sowcarpet, Chennai - 600001 | GSTIN: 33AAFVC8491A1ZX | vfsjewels.store', MARGIN, 815, { width: PAGE_W - 2 * MARGIN, align: 'center' });
+      .text('VFS Jewels | 42, Natwar Kurpa Complex, Sowcarpet, Chennai - 600001 | GSTIN: 33AAFVC8491A1ZX | vfsjewels.store', MARGIN, 792, { width: PAGE_W - 2 * MARGIN, align: 'center', lineBreak: false });
 
     doc.end();
   });

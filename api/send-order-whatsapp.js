@@ -147,6 +147,9 @@ ${itemsListStr || '• Jewellery Order'}
       `${idx + 1}. ${item.name} × ${Number(item.qty || 1)} — ₹${Number(item.price || 0) * Number(item.qty || 1)}`
     ).join('\n');
 
+    const waDiscountSum = Number(order.couponDiscount || 0) + Number(order.walletDiscount || 0) + Number(order.advanceAdjusted || 0);
+    const discountLine = waDiscountSum > 0 ? `\n💳 *Discounts / Wallet:* -₹${waDiscountSum}` : '';
+
     const textMessage =
 `💎 *VFS JEWELS — ORDER CONFIRMED!* 💎
 ━━━━━━━━━━━━━━━━━━━━━━━
@@ -162,7 +165,7 @@ ${waItemsList || '1. Jewellery Order'}
 ━━━━━━━━━━━━━━━━━━━━━━━
 💰 *Subtotal:* ₹${subtotal}
 🏷️ *GST (3% Included):* ₹${gstAmount}
-🚚 *Delivery Fee:* ${shipping === 0 ? 'FREE' : '₹' + shipping}
+🚚 *Delivery Fee:* ${shipping === 0 ? 'FREE' : '₹' + shipping}${discountLine}
 ━━━━━━━━━━━━━━━━━━━━━━━
 ✅ *Grand Total: ₹${totalNum}*
 ━━━━━━━━━━━━━━━━━━━━━━━
